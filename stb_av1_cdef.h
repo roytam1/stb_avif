@@ -157,12 +157,162 @@ static int stb_av1_cdef_adjust_strength(int strength, unsigned var)
 
 /* --- Filter kernel --- */
 
+static int stb_av1_cdef_constrain_ns(int diff, int threshold, int shift)
+{
+    int adiff = diff < 0 ? -diff : diff;
+    int t = threshold - (adiff >> shift);
+    if (t < 0) t = 0;
+    if (t > adiff) t = adiff;
+    return diff < 0 ? -t : t;
+}
+
+static void stb_av1_cdef_off_dydx(int off, int *dy, int *dx)
+{
+    if (off >= 0)
+        *dy = (off + 6) / 12;
+    else
+        *dy = -(((-off) + 6) / 12);
+    *dx = off - *dy * 12;
+}
+
+/* Fast path for blocks whose full 2-pixel halo is inside the padded frame.
+ * Reads taps directly from the pre-CDEF source plane, avoiding the per-block
+ * 12x12 temporary copy and its per-pixel bounds checks. */
+static void stb_av1_cdef_filter_block_fast(const stbv_u16 *src, int src_stride,
+                                           int src_y0,
+                                           stbv_u16 *dst, int dst_stride,
+                                           int bx, int by,
+                                           int pri_strength, int sec_strength,
+                                           int dir, int damping,
+                                           int w, int h, int bitdepth_min_8)
+{
+    const stbv_i8 (*cdef_dirs)[2] = &stb_av1_cdef_directions[dir];
+    const stbv_u16 *sb = src + (size_t)(by - src_y0) * src_stride + bx;
+    stbv_u16 *db = dst + (size_t)by * dst_stride + bx;
+    int pri_dy[2][2], pri_dx[2][2];
+    int s0_dy[2][2], s0_dx[2][2];
+    int s1_dy[2][2], s1_dx[2][2];
+    int k, y, x;
+
+    for (k = 0; k < 2; k++) {
+        int off, dy, dx;
+        off = cdef_dirs[2][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        pri_dy[k][0] = dy; pri_dx[k][0] = dx;
+        pri_dy[k][1] = -dy; pri_dx[k][1] = -dx;
+        off = cdef_dirs[4][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        s0_dy[k][0] = dy; s0_dx[k][0] = dx;
+        s0_dy[k][1] = -dy; s0_dx[k][1] = -dx;
+        off = cdef_dirs[0][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        s1_dy[k][0] = dy; s1_dx[k][0] = dx;
+        s1_dy[k][1] = -dy; s1_dx[k][1] = -dx;
+    }
+
+    if (pri_strength) {
+        int pri_tap = 4 - ((pri_strength >> bitdepth_min_8) & 1);
+        int pri_shift = damping - stb_av1_cdef_ulog2((unsigned)pri_strength);
+        int tap0 = pri_tap;
+        int tap1 = (pri_tap & 3) | 2;
+        if (pri_shift < 0) pri_shift = 0;
+
+        if (sec_strength) {
+            int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
+            for (y = 0; y < h; y++) {
+                const stbv_u16 *cr = sb + y * src_stride;
+                stbv_u16 *dr = db + y * dst_stride;
+                const stbv_u16 *p00 = sb + (y + pri_dy[0][0]) * src_stride + pri_dx[0][0];
+                const stbv_u16 *p01 = sb + (y + pri_dy[0][1]) * src_stride + pri_dx[0][1];
+                const stbv_u16 *p10 = sb + (y + pri_dy[1][0]) * src_stride + pri_dx[1][0];
+                const stbv_u16 *p11 = sb + (y + pri_dy[1][1]) * src_stride + pri_dx[1][1];
+                const stbv_u16 *s00 = sb + (y + s0_dy[0][0]) * src_stride + s0_dx[0][0];
+                const stbv_u16 *s01 = sb + (y + s0_dy[0][1]) * src_stride + s0_dx[0][1];
+                const stbv_u16 *s10 = sb + (y + s0_dy[1][0]) * src_stride + s0_dx[1][0];
+                const stbv_u16 *s11 = sb + (y + s0_dy[1][1]) * src_stride + s0_dx[1][1];
+                const stbv_u16 *t00 = sb + (y + s1_dy[0][0]) * src_stride + s1_dx[0][0];
+                const stbv_u16 *t01 = sb + (y + s1_dy[0][1]) * src_stride + s1_dx[0][1];
+                const stbv_u16 *t10 = sb + (y + s1_dy[1][0]) * src_stride + s1_dx[1][0];
+                const stbv_u16 *t11 = sb + (y + s1_dy[1][1]) * src_stride + s1_dx[1][1];
+                for (x = 0; x < w; x++) {
+                    int px = cr[x];
+                    int sum = 0;
+                    int min = px, max = px;
+                    int v;
+                    v = p00[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p01[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p10[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p11[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    dr[x] = (stbv_u16)stb_av1_cdef_iclip(
+                        px + ((sum - (sum < 0) + 8) >> 4), min, max);
+                }
+            }
+        } else {
+            for (y = 0; y < h; y++) {
+                const stbv_u16 *cr = sb + y * src_stride;
+                stbv_u16 *dr = db + y * dst_stride;
+                const stbv_u16 *p00 = sb + (y + pri_dy[0][0]) * src_stride + pri_dx[0][0];
+                const stbv_u16 *p01 = sb + (y + pri_dy[0][1]) * src_stride + pri_dx[0][1];
+                const stbv_u16 *p10 = sb + (y + pri_dy[1][0]) * src_stride + pri_dx[1][0];
+                const stbv_u16 *p11 = sb + (y + pri_dy[1][1]) * src_stride + pri_dx[1][1];
+                for (x = 0; x < w; x++) {
+                    int px = cr[x];
+                    int sum = 0;
+                    int v;
+                    v = p00[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p01[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p10[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p11[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    dr[x] = (stbv_u16)(px + ((sum - (sum < 0) + 8) >> 4));
+                }
+            }
+        }
+    } else if (sec_strength) {
+        int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
+        for (y = 0; y < h; y++) {
+            const stbv_u16 *cr = sb + y * src_stride;
+            stbv_u16 *dr = db + y * dst_stride;
+            const stbv_u16 *s00 = sb + (y + s0_dy[0][0]) * src_stride + s0_dx[0][0];
+            const stbv_u16 *s01 = sb + (y + s0_dy[0][1]) * src_stride + s0_dx[0][1];
+            const stbv_u16 *s10 = sb + (y + s0_dy[1][0]) * src_stride + s0_dx[1][0];
+            const stbv_u16 *s11 = sb + (y + s0_dy[1][1]) * src_stride + s0_dx[1][1];
+            const stbv_u16 *t00 = sb + (y + s1_dy[0][0]) * src_stride + s1_dx[0][0];
+            const stbv_u16 *t01 = sb + (y + s1_dy[0][1]) * src_stride + s1_dx[0][1];
+            const stbv_u16 *t10 = sb + (y + s1_dy[1][0]) * src_stride + s1_dx[1][0];
+            const stbv_u16 *t11 = sb + (y + s1_dy[1][1]) * src_stride + s1_dx[1][1];
+            for (x = 0; x < w; x++) {
+                int px = cr[x];
+                int sum = 0;
+                int v;
+                v = s00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                dr[x] = (stbv_u16)(px + ((sum - (sum < 0) + 8) >> 4));
+            }
+        }
+    }
+}
+
 /* Filter a w*h block (w,h in {4,8}).
  * dst points to the block in the frame buffer.
  * dst_stride, frame_w, frame_h: frame geometry.
  * bx, by: block position in pixels within the frame.
  * edges: CDEF_HAVE_* flags (currently unused — edge pixels are clamped). */
 static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
+                                       int src_y0,
                                        stbv_u16 *dst, int dst_stride,
                                        int bx, int by,
                                        int frame_w, int frame_h,
@@ -176,6 +326,14 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
     stbv_i16 *tmp = tmp_buf + 2 * tmp_stride + 2;
     const stbv_i8 (*cdef_dirs)[2] = &stb_av1_cdef_directions[dir];
     int x, y, k;
+
+    if (bx >= 2 && by >= 2 && bx + w + 2 <= frame_w && by + h + 2 <= frame_h) {
+        stb_av1_cdef_filter_block_fast(src, src_stride, src_y0,
+                                       dst, dst_stride,
+                                       bx, by, pri_strength, sec_strength,
+                                       dir, damping, w, h, bitdepth_min_8);
+        return;
+    }
 
     /* Fill tmp with the block + 2-pixel padding on each side.
      * Read from src (pre-CDEF copy) for all pixels. For taps outside the
@@ -192,7 +350,8 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             if (fx < 0 || fx >= frame_w || fy < 0 || fy >= frame_h)
                 tmp[y * tmp_stride + x] = (stbv_i16)(-32768);
             else
-                tmp[y * tmp_stride + x] = (stbv_i16)src[fy * src_stride + fx];
+                tmp[y * tmp_stride + x] =
+                    (stbv_i16)src[(size_t)(fy - src_y0) * src_stride + fx];
         }
     }
 
@@ -207,7 +366,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
             for (y = 0; y < h; y++) {
                 for (x = 0; x < w; x++) {
-                    int px = src[(by + y) * src_stride + (bx + x)];
+                    int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                     int sum = 0;
                     int max = px, min = px;
                     int pri_tap_k = pri_tap;
@@ -253,7 +412,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             /* Primary only, no secondary. */
             for (y = 0; y < h; y++) {
                 for (x = 0; x < w; x++) {
-                    int px = src[(by + y) * src_stride + (bx + x)];
+                    int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                     int sum = 0;
                     int pri_tap_k = pri_tap;
                     for (k = 0; k < 2; k++) {
@@ -274,7 +433,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
         int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
         for (y = 0; y < h; y++) {
             for (x = 0; x < w; x++) {
-                int px = src[(by + y) * src_stride + (bx + x)];
+                int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                 int sum = 0;
                 for (k = 0; k < 2; k++) {
                     int off1 = cdef_dirs[4][k];
@@ -327,60 +486,85 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
     int fw8 = (frame_w + 7) & ~7;
     int fh8 = (frame_h + 7) & ~7;
     int sb64_x, sb64_y;
-    /* Source copies: CDEF reads from these, writes to the original planes. */
+    /* Rolling band snapshots of the pre-CDEF source: CDEF reads from these
+     * while writing filtered results to the original planes.  A 64-row SB
+     * band needs 68 rows (64 + 2-pixel halo above and below); the previous
+     * band's last two snapshot rows supply the next band's top halo. */
     stbv_u16 *src_y = NULL, *src_u = NULL, *src_v = NULL;
+    int src_y_y0 = 0, src_u_y0 = 0, src_v_y0 = 0;
     if (!cdef_idx_grid || !plane_y) return;
 
-    /* Allocate source copies. Copy row-by-row from the plane (which is
-     * stbv_u16 * but allocated with stb_avif_calloc(stride*(h+64), 1)).
-     * We match the decoder's actual u16 access pattern.
-     * Rows through the padded extent hold true reconstructed content
-     * (see recon padding); rows beyond are left zero by calloc. */
-    {
-        size_t y_rows = (size_t)(frame_h + 64);
-        size_t uv_h = (frame_h + ss_ver) >> ss_ver;
-        size_t uv_rows = uv_h + 32;
-        int uv_h8 = (int)(((fh8 + ss_ver) >> ss_ver));
-        int r;
-        src_y = (stbv_u16 *)calloc((size_t)stride_y * y_rows, sizeof(stbv_u16));
-        if (src_y) {
-            int copy_rows = fh8 < (int)y_rows ? fh8 : (int)y_rows;
-            for (r = 0; r < copy_rows; r++)
-                memcpy(src_y + r * stride_y, plane_y + r * stride_y,
-                       (size_t)stride_y * sizeof(stbv_u16));
-        }
-        if (plane_u) {
-            int ch = (frame_h + ss_ver) >> ss_ver;
-            int need = uv_h8 > ch ? uv_h8 : ch;
-            src_u = (stbv_u16 *)calloc((size_t)stride_u * uv_rows, sizeof(stbv_u16));
-            if (src_u) {
-                int lim = need < (int)uv_rows ? need : (int)uv_rows;
-                for (r = 0; r < lim; r++)
-                    memcpy(src_u + r * stride_u, plane_u + r * stride_u,
-                           (size_t)stride_u * sizeof(stbv_u16));
-            }
-        }
-        if (plane_v) {
-            int ch = (frame_h + ss_ver) >> ss_ver;
-            int need = uv_h8 > ch ? uv_h8 : ch;
-            src_v = (stbv_u16 *)calloc((size_t)stride_v * uv_rows, sizeof(stbv_u16));
-            if (src_v) {
-                int lim = need < (int)uv_rows ? need : (int)uv_rows;
-                for (r = 0; r < lim; r++)
-                    memcpy(src_v + r * stride_v, plane_v + r * stride_v,
-                           (size_t)stride_v * sizeof(stbv_u16));
-            }
-        }
-    }
-    if (!src_y) goto cleanup;
+    src_y = (stbv_u16 *)calloc((size_t)stride_y * 68, sizeof(stbv_u16));
+    if (plane_u)
+        src_u = (stbv_u16 *)calloc((size_t)stride_u * 68, sizeof(stbv_u16));
+    if (plane_v)
+        src_v = (stbv_u16 *)calloc((size_t)stride_v * 68, sizeof(stbv_u16));
+    if (!src_y || (plane_u && !src_u) || (plane_v && !src_v)) goto cleanup;
 
     for (sb64_y = 0; sb64_y < sb64_rows; sb64_y++) {
+        {
+            int by0 = sb64_y * 64;
+            int ch8v = fh8 >> ss_ver;
+            int cby0 = by0 >> ss_ver;
+            int cbh_full = 64 >> ss_ver;
+            int cbh_copy = ((by0 + 64 < fh8 ? by0 + 64 : fh8) - by0) >> ss_ver;
+            int local, absrow;
+            src_y_y0 = by0 - 2;
+            if (sb64_y > 0) {
+                memcpy(src_y, src_y + (size_t)64 * stride_y,
+                       (size_t)stride_y * sizeof(stbv_u16));
+                memcpy(src_y + stride_y, src_y + (size_t)65 * stride_y,
+                       (size_t)stride_y * sizeof(stbv_u16));
+            }
+            for (local = 2; local < 68; local++) {
+                absrow = src_y_y0 + local;
+                if (absrow >= 0 && absrow < fh8)
+                    memcpy(src_y + (size_t)local * stride_y,
+                           plane_y + (size_t)absrow * stride_y,
+                           (size_t)stride_y * sizeof(stbv_u16));
+            }
+            if (src_u) {
+                src_u_y0 = cby0 - 2;
+                if (sb64_y > 0) {
+                    memcpy(src_u, src_u + (size_t)cbh_full * stride_u,
+                           (size_t)stride_u * sizeof(stbv_u16));
+                    memcpy(src_u + stride_u,
+                           src_u + (size_t)(cbh_full + 1) * stride_u,
+                           (size_t)stride_u * sizeof(stbv_u16));
+                }
+                for (local = 2; local < cbh_copy + 4; local++) {
+                    absrow = src_u_y0 + local;
+                    if (absrow >= 0 && absrow < ch8v)
+                        memcpy(src_u + (size_t)local * stride_u,
+                               plane_u + (size_t)absrow * stride_u,
+                               (size_t)stride_u * sizeof(stbv_u16));
+                }
+            }
+            if (src_v) {
+                src_v_y0 = cby0 - 2;
+                if (sb64_y > 0) {
+                    memcpy(src_v, src_v + (size_t)cbh_full * stride_v,
+                           (size_t)stride_v * sizeof(stbv_u16));
+                    memcpy(src_v + stride_v,
+                           src_v + (size_t)(cbh_full + 1) * stride_v,
+                           (size_t)stride_v * sizeof(stbv_u16));
+                }
+                for (local = 2; local < cbh_copy + 4; local++) {
+                    absrow = src_v_y0 + local;
+                    if (absrow >= 0 && absrow < ch8v)
+                        memcpy(src_v + (size_t)local * stride_v,
+                               plane_v + (size_t)absrow * stride_v,
+                               (size_t)stride_v * sizeof(stbv_u16));
+                }
+            }
+        }
         for (sb64_x = 0; sb64_x < sb64_cols; sb64_x++) {
             int cdef_idx = cdef_idx_grid[sb64_y * cdef_grid_stride + sb64_x];
             int bx, by;
             int y_pri_lvl, y_sec_lvl, uv_pri_lvl, uv_sec_lvl;
             int edges;
             int bw, bh;
+            int luma_dirs[64];
 
             if (cdef_idx < 0) continue;
 
@@ -440,8 +624,9 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                         if (lx + 8 < bw) bedges |= CDEF_HAVE_RIGHT;
                         if (y_pri_lvl || uv_pri_lvl) {
                             block_dir = stb_av1_cdef_find_dir(
-                                &src_y[(by + ly) * stride_y + (bx + lx)], stride_y,
+                                &src_y[(size_t)(by + ly - src_y_y0) * stride_y + (bx + lx)], stride_y,
                                 &block_var, bitdepth_min_8);
+                            luma_dirs[(ly >> 3) * 8 + (lx >> 3)] = block_dir;
                             block_y_pri_lvl = stb_av1_cdef_adjust_strength(
                                 y_pri[cdef_idx] << bitdepth_min_8, block_var);
                         }
@@ -450,7 +635,7 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                         if (y_pri_lvl) {
                             if (block_y_pri_lvl || y_sec_lvl) {
                                 stb_av1_cdef_filter_block(
-                                    src_y, stride_y, plane_y, stride_y,
+                                    src_y, stride_y, src_y_y0, plane_y, stride_y,
                                     bx + lx, by + ly,
                                     fw8, fh8,
                                     block_y_pri_lvl, y_sec_lvl,
@@ -459,7 +644,7 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                             }
                         } else if (y_sec_lvl) {
                             stb_av1_cdef_filter_block(
-                                src_y, stride_y, plane_y, stride_y,
+                                src_y, stride_y, src_y_y0, plane_y, stride_y,
                                 bx + lx, by + ly,
                                 fw8, fh8,
                                 0, y_sec_lvl,
@@ -518,14 +703,12 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                             if (lx + 8 < bw) cbedges |= CDEF_HAVE_RIGHT;
                             /* Direction from the co-located luma 8x8 block. */
                             if (uv_pri_lvl) {
-                                unsigned luma_var;
-                                int luma_dir = stb_av1_cdef_find_dir(
-                                    &src_y[(by + ly) * stride_y + (bx + lx)], stride_y,
-                                    &luma_var, bitdepth_min_8);
+                                int luma_dir = luma_dirs[(ly >> 3) * 8 + (lx >> 3)];
                                 uvdir = uv_dir[luma_dir];
                             }
                             stb_av1_cdef_filter_block(
-                                src, stride, plane, stride,
+                                src, stride, pl == 1 ? src_u_y0 : src_v_y0,
+                                plane, stride,
                                 cx, cy,
                                 cw8, ch8,
                                 uv_pri_lvl, uv_sec_lvl,

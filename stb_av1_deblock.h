@@ -201,44 +201,54 @@ static void stb_avif_deblock_plane_u16(stbv_u16 *p, ptrdiff_t stride,
 
     /* ---- vertical edges (at px X = multiples of 4) ---- */
     if (level_v) {
+        const int maxbucket = is_chroma ? 1 : 2;
+        const int ystep = 1 << ssy;
         for (X = 4; X < w; X += 4) {
             int bx_r = (X << ssx) >> 2;
             int xl_c = (bx_r - 1) < mapw4 ? bx_r - 1 : mapw4 - 1;
             int xr_c = bx_r < mapw4 ? bx_r : mapw4 - 1;
+            int wd_col[3];
+            int b;
+            for (b = 0; b <= maxbucket; b++) {
+                int wd = is_chroma ? 4 + 2 * b : 4 << b;
+                if (wd >= 16 && X < 7) wd = 8;
+                if (wd >= 8 && X < 4) wd = is_chroma ? 6 : 4;
+                if (wd >= 6 && X < 3) wd = 4;
+                if (wd >= 4 && X < 2) wd = 0;
+                wd_col[b] = wd;
+            }
             /* Edges at tile boundaries are filtered too. The per-4x4 level map
              * is frame-global, so the minimum of the two adjacent blocks'
              * levels below already yields the clamped level dav1d derives from
              * tx_lpf_right_edge ("fix lpf strength at tile col boundaries"). */
-            for (Y = 0; Y < h; Y += 4) {
-                int yy = (Y << ssy) >> 2;
-                int yl = yy < maph4 ? yy : maph4 - 1;
-                stbv_u32 bl = blkid[(size_t)yl * b4stride + xl_c];
-                stbv_u32 br = blkid[(size_t)yl * b4stride + xr_c];
-                int ll = txlw[(size_t)yl * b4stride + xl_c] & 7;
-                int lr = txlw[(size_t)yl * b4stride + xr_c] & 7;
-                if (bl != br || ll != lr) {
-                    int bucket = ll < lr ? ll : lr;
-                    ptrdiff_t sb_p = 1;
-                    ptrdiff_t sa_p = stride;
-                    stbv_u16 *q0;
-                    int wd;
-                    if (bucket > (is_chroma ? 1 : 2)) bucket = is_chroma ? 1 : 2;
-                    if (bucket < 0) bucket = 0;
-                    if (lf_level) {
-                        L = lf_level[((size_t)yl * b4stride_lf + xr_c) * 2 + 0];
-                        if (!L) L = level_v;
-                    } else {
-                        L = level_v;
+            {
+                int yy = 0;
+                for (Y = 0; Y < h; Y += 4, yy += ystep) {
+                    int yl = yy < maph4 ? yy : maph4 - 1;
+                    const stbv_u32 *brow = blkid + (size_t)yl * b4stride;
+                    const stbv_u8 *trow = txlw + (size_t)yl * b4stride;
+                    stbv_u32 bl = brow[xl_c];
+                    stbv_u32 br = brow[xr_c];
+                    int ll = trow[xl_c] & 7;
+                    int lr = trow[xr_c] & 7;
+                    if (bl != br || ll != lr) {
+                        int bucket = ll < lr ? ll : lr;
+                        int wd;
+                        if (bucket > maxbucket) bucket = maxbucket;
+                        if (bucket < 0) bucket = 0;
+                        wd = wd_col[bucket];
+                        if (!wd) continue;
+                        if (lf_level) {
+                            L = lf_level[((size_t)yl * b4stride_lf + xr_c) * 2 + 0];
+                            if (!L) L = level_v;
+                        } else {
+                            L = level_v;
+                        }
+                        stb_av1_loop_filter_edge(p + (size_t)Y * stride + X,
+                                                 stride, 1,
+                                                 lut_e[L], lut_i[L],
+                                                 L >> 4, wd, maxv, bd8);
                     }
-                    q0 = p + (size_t)Y * stride + X;
-                    wd = 4 << bucket;
-                    if (is_chroma) wd = 4 + 2 * bucket;
-                    if (wd >= 16 && X < 7) wd = 8;
-                    if (wd >= 8 && X < 4) wd = is_chroma ? 6 : 4;
-                    if (wd >= 6 && X < 3) wd = 4;
-                    if (wd >= 4 && X < 2) continue;
-                    stb_av1_loop_filter_edge(q0, sa_p, sb_p, lut_e[L], lut_i[L],
-                                             L >> 4, wd, maxv, bd8);
                 }
             }
         }
@@ -246,42 +256,56 @@ static void stb_avif_deblock_plane_u16(stbv_u16 *p, ptrdiff_t stride,
 
     /* ---- horizontal edges (at px Y = multiples of 4) ---- */
     if (level_h) {
+        const int maxbucket = is_chroma ? 1 : 2;
+        const int xstep = 1 << ssx;
         for (Y = 4; Y < h; Y += 4) {
             int by_r = (Y << ssy) >> 2;
             int yt_c = (by_r - 1) < maph4 ? by_r - 1 : maph4 - 1;
             int yb_c = by_r < maph4 ? by_r : maph4 - 1;
+            const stbv_u32 *btop = blkid + (size_t)yt_c * b4stride;
+            const stbv_u32 *bbot = blkid + (size_t)yb_c * b4stride;
+            const stbv_u8 *ttop = txlw + (size_t)yt_c * b4stride;
+            const stbv_u8 *tbot = txlw + (size_t)yb_c * b4stride;
+            const stbv_u8 *lrow = lf_level ?
+                lf_level + (size_t)yb_c * b4stride_lf : NULL;
+            int wd_row[3];
+            int b;
+            for (b = 0; b <= maxbucket; b++) {
+                int wd = is_chroma ? 4 + 2 * b : 4 << b;
+                if (wd >= 16 && Y < 7) wd = 8;
+                if (wd >= 8 && Y < 4) wd = is_chroma ? 6 : 4;
+                if (wd >= 6 && Y < 3) wd = 4;
+                if (wd >= 4 && Y < 2) wd = 0;
+                wd_row[b] = wd;
+            }
             /* Tile row boundaries: filter as well, with the same min-level rule
              * (see the vertical pass above). */
-            for (X = 0; X < w; X += 4) {
-                int xx = (X << ssx) >> 2;
-                int xt_c = xx < mapw4 ? xx : mapw4 - 1;
-                stbv_u32 bu = blkid[(size_t)yt_c * b4stride + xt_c];
-                stbv_u32 bd = blkid[(size_t)yb_c * b4stride + xt_c];
-                int lu = (txlw[(size_t)yt_c * b4stride + xt_c] >> 3) & 7;
-                int ld = (txlw[(size_t)yb_c * b4stride + xt_c] >> 3) & 7;
-                if (bu != bd || lu != ld) {
-                    int bucket = lu < ld ? lu : ld;
-                    ptrdiff_t sb_p = stride;
-                    ptrdiff_t sa_p = 1;
-                    stbv_u16 *q0;
-                    int wd;
-                    if (bucket > (is_chroma ? 1 : 2)) bucket = is_chroma ? 1 : 2;
-                    if (bucket < 0) bucket = 0;
-                    if (lf_level) {
-                        L = lf_level[((size_t)yb_c * b4stride_lf + xt_c) * 2 + 1];
-                        if (!L) L = level_h;
-                    } else {
-                        L = level_h;
+            {
+                int xx = 0;
+                for (X = 0; X < w; X += 4, xx += xstep) {
+                    int xt_c = xx < mapw4 ? xx : mapw4 - 1;
+                    stbv_u32 bu = btop[xt_c];
+                    stbv_u32 bdn = bbot[xt_c];
+                    int lu = (ttop[xt_c] >> 3) & 7;
+                    int ld = (tbot[xt_c] >> 3) & 7;
+                    if (bu != bdn || lu != ld) {
+                        int bucket = lu < ld ? lu : ld;
+                        int wd;
+                        if (bucket > maxbucket) bucket = maxbucket;
+                        if (bucket < 0) bucket = 0;
+                        wd = wd_row[bucket];
+                        if (!wd) continue;
+                        if (lrow) {
+                            L = lrow[(size_t)xt_c * 2 + 1];
+                            if (!L) L = level_h;
+                        } else {
+                            L = level_h;
+                        }
+                        stb_av1_loop_filter_edge(p + (size_t)Y * stride + X,
+                                                 1, stride,
+                                                 lut_e[L], lut_i[L],
+                                                 L >> 4, wd, maxv, bd8);
                     }
-                    q0 = p + (size_t)Y * stride + X;
-                    wd = 4 << bucket;
-                    if (is_chroma) wd = 4 + 2 * bucket;
-                    if (wd >= 16 && Y < 7) wd = 8;
-                    if (wd >= 8 && Y < 4) wd = is_chroma ? 6 : 4;
-                    if (wd >= 6 && Y < 3) wd = 4;
-                    if (wd >= 4 && Y < 2) continue;
-                    stb_av1_loop_filter_edge(q0, sa_p, sb_p, lut_e[L], lut_i[L],
-                                             L >> 4, wd, maxv, bd8);
                 }
             }
         }

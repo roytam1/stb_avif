@@ -8607,13 +8607,12 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         txtp = c->lossless ? STBV_AV1_TX_WHT_WHT : STBV_AV1_TX_DCT_DCT;
     }
 
-    /* Store luma txtp for inter/IBC chroma derivation */
+    /* Store luma txtp for inter/IBC chroma derivation.  Intra chroma
+     * never reads this map, so skip both the per-position fill and the
+     * per-block zeroing for the common intra-only case. */
     if (!is_chroma) {
         c->luma_txtp = txtp;
-        /* Store in per-position txtp map (dav1d read_coef_tree: txtp_map).
-         * SB-local coordinates: (x4 & 31, y4 & 31).
-         * Fill all 4x4 positions covered by this TX leaf. */
-        {
+        if (!c->is_intra) {
             int sbx = x4 & 31;
             int sby = y4 & 31;
             int dx, dy;
@@ -8639,18 +8638,17 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         /* A skipped transform has the fixed residual context 0x40. */
         stbv_av1_res_mark_unc(rs, x4, y4, txw4, txh4, (stbv_u8)0x40);
         if (c->recon && c->recon->cf) {
-            /* coefficient count is (4w)*(4h): dims are in 4x4 units */
-            int n = stbv_av1_tx_dims[tx].w * stbv_av1_tx_dims[tx].h * 16;
-            int i;
-            for (i = 0; i < n; i++) c->recon->cf[i] = 0;
+            /* A skipped transform has no residual; pass eob=-1 (none)
+             * instead of clearing the coefficient buffer and adding a
+             * zero transform. */
             if (is_chroma) {
                 if (c->recon->chroma_txb)
                     c->recon->chroma_txb(c->recon->ud, chroma - 1, x4, y4,
-                                         tx, txtp, 0, c->recon->cf);
+                                         tx, txtp, -1, c->recon->cf);
             } else {
                 if (c->recon->luma_txb)
                     c->recon->luma_txb(c->recon->ud, x4, y4,
-                                       tx, txtp, 0, c->recon->cf);
+                                       tx, txtp, -1, c->recon->cf);
         }
     }
     return 0;
@@ -8722,14 +8720,10 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         if (out)
             out->eob = eob;
         if (c->recon && c->recon->cf) {
-            /* coefficient count is (4w)*(4h): dims are in 4x4 units */
-            int n = stbv_av1_tx_dims[tx].w * stbv_av1_tx_dims[tx].h * 16;
-            int i;
-            for (i = 0; i < n; i++) c->recon->cf[i] = cf[i];
             if (is_chroma) {
-                if (c->recon->chroma_txb) c->recon->chroma_txb(c->recon->ud, chroma-1, x4, y4, tx, txtp, eob, c->recon->cf);
+                if (c->recon->chroma_txb) c->recon->chroma_txb(c->recon->ud, chroma-1, x4, y4, tx, txtp, eob, cf);
             } else {
-                if (c->recon->luma_txb) c->recon->luma_txb(c->recon->ud, x4, y4, tx, txtp, eob, c->recon->cf);
+                if (c->recon->luma_txb) c->recon->luma_txb(c->recon->ud, x4, y4, tx, txtp, eob, cf);
             }
         }
     stbv_av1_res_mark(rs, x4, y4, txw4, txh4, res_ctx);
@@ -9402,7 +9396,6 @@ static int stbv_av1_decode_leaf_syntax(struct stb_av1_msac *msac,
     c.recon = recon;
     c.ss_hor = 0;
     c.ss_ver = 0;
-    memset(c.luma_txtp_map, 0, sizeof(c.luma_txtp_map));
     if (!msac || !cdf || !state || bs < 0 || bs >= STBV_AV1_N_BS_SIZES)
         return -1;
     bw4 = stbv_av1_block_dimensions[bs][0];
@@ -9993,6 +9986,8 @@ static int stbv_av1_decode_leaf_syntax(struct stb_av1_msac *msac,
     c.hbd = seq ? (int)seq->hbd : 0;
     c.block_skip = (int)block_skip;
     c.is_intra = intra_flag;
+    if (!c.is_intra)
+        memset(c.luma_txtp_map, 0, sizeof(c.luma_txtp_map));
     /* TXTP mode: dav1d maps FILTER_PRED to the filter angle's directional
      * mode (dav1d_filter_mode_to_y_mode), unlike the neighbour-mode map
      * which uses DC_PRED. */
@@ -11237,44 +11232,54 @@ static void stb_avif_deblock_plane_u16(stbv_u16 *p, ptrdiff_t stride,
 
     /* ---- vertical edges (at px X = multiples of 4) ---- */
     if (level_v) {
+        const int maxbucket = is_chroma ? 1 : 2;
+        const int ystep = 1 << ssy;
         for (X = 4; X < w; X += 4) {
             int bx_r = (X << ssx) >> 2;
             int xl_c = (bx_r - 1) < mapw4 ? bx_r - 1 : mapw4 - 1;
             int xr_c = bx_r < mapw4 ? bx_r : mapw4 - 1;
+            int wd_col[3];
+            int b;
+            for (b = 0; b <= maxbucket; b++) {
+                int wd = is_chroma ? 4 + 2 * b : 4 << b;
+                if (wd >= 16 && X < 7) wd = 8;
+                if (wd >= 8 && X < 4) wd = is_chroma ? 6 : 4;
+                if (wd >= 6 && X < 3) wd = 4;
+                if (wd >= 4 && X < 2) wd = 0;
+                wd_col[b] = wd;
+            }
             /* Edges at tile boundaries are filtered too. The per-4x4 level map
              * is frame-global, so the minimum of the two adjacent blocks'
              * levels below already yields the clamped level dav1d derives from
              * tx_lpf_right_edge ("fix lpf strength at tile col boundaries"). */
-            for (Y = 0; Y < h; Y += 4) {
-                int yy = (Y << ssy) >> 2;
-                int yl = yy < maph4 ? yy : maph4 - 1;
-                stbv_u32 bl = blkid[(size_t)yl * b4stride + xl_c];
-                stbv_u32 br = blkid[(size_t)yl * b4stride + xr_c];
-                int ll = txlw[(size_t)yl * b4stride + xl_c] & 7;
-                int lr = txlw[(size_t)yl * b4stride + xr_c] & 7;
-                if (bl != br || ll != lr) {
-                    int bucket = ll < lr ? ll : lr;
-                    ptrdiff_t sb_p = 1;
-                    ptrdiff_t sa_p = stride;
-                    stbv_u16 *q0;
-                    int wd;
-                    if (bucket > (is_chroma ? 1 : 2)) bucket = is_chroma ? 1 : 2;
-                    if (bucket < 0) bucket = 0;
-                    if (lf_level) {
-                        L = lf_level[((size_t)yl * b4stride_lf + xr_c) * 2 + 0];
-                        if (!L) L = level_v;
-                    } else {
-                        L = level_v;
+            {
+                int yy = 0;
+                for (Y = 0; Y < h; Y += 4, yy += ystep) {
+                    int yl = yy < maph4 ? yy : maph4 - 1;
+                    const stbv_u32 *brow = blkid + (size_t)yl * b4stride;
+                    const stbv_u8 *trow = txlw + (size_t)yl * b4stride;
+                    stbv_u32 bl = brow[xl_c];
+                    stbv_u32 br = brow[xr_c];
+                    int ll = trow[xl_c] & 7;
+                    int lr = trow[xr_c] & 7;
+                    if (bl != br || ll != lr) {
+                        int bucket = ll < lr ? ll : lr;
+                        int wd;
+                        if (bucket > maxbucket) bucket = maxbucket;
+                        if (bucket < 0) bucket = 0;
+                        wd = wd_col[bucket];
+                        if (!wd) continue;
+                        if (lf_level) {
+                            L = lf_level[((size_t)yl * b4stride_lf + xr_c) * 2 + 0];
+                            if (!L) L = level_v;
+                        } else {
+                            L = level_v;
+                        }
+                        stb_av1_loop_filter_edge(p + (size_t)Y * stride + X,
+                                                 stride, 1,
+                                                 lut_e[L], lut_i[L],
+                                                 L >> 4, wd, maxv, bd8);
                     }
-                    q0 = p + (size_t)Y * stride + X;
-                    wd = 4 << bucket;
-                    if (is_chroma) wd = 4 + 2 * bucket;
-                    if (wd >= 16 && X < 7) wd = 8;
-                    if (wd >= 8 && X < 4) wd = is_chroma ? 6 : 4;
-                    if (wd >= 6 && X < 3) wd = 4;
-                    if (wd >= 4 && X < 2) continue;
-                    stb_av1_loop_filter_edge(q0, sa_p, sb_p, lut_e[L], lut_i[L],
-                                             L >> 4, wd, maxv, bd8);
                 }
             }
         }
@@ -11282,42 +11287,56 @@ static void stb_avif_deblock_plane_u16(stbv_u16 *p, ptrdiff_t stride,
 
     /* ---- horizontal edges (at px Y = multiples of 4) ---- */
     if (level_h) {
+        const int maxbucket = is_chroma ? 1 : 2;
+        const int xstep = 1 << ssx;
         for (Y = 4; Y < h; Y += 4) {
             int by_r = (Y << ssy) >> 2;
             int yt_c = (by_r - 1) < maph4 ? by_r - 1 : maph4 - 1;
             int yb_c = by_r < maph4 ? by_r : maph4 - 1;
+            const stbv_u32 *btop = blkid + (size_t)yt_c * b4stride;
+            const stbv_u32 *bbot = blkid + (size_t)yb_c * b4stride;
+            const stbv_u8 *ttop = txlw + (size_t)yt_c * b4stride;
+            const stbv_u8 *tbot = txlw + (size_t)yb_c * b4stride;
+            const stbv_u8 *lrow = lf_level ?
+                lf_level + (size_t)yb_c * b4stride_lf : NULL;
+            int wd_row[3];
+            int b;
+            for (b = 0; b <= maxbucket; b++) {
+                int wd = is_chroma ? 4 + 2 * b : 4 << b;
+                if (wd >= 16 && Y < 7) wd = 8;
+                if (wd >= 8 && Y < 4) wd = is_chroma ? 6 : 4;
+                if (wd >= 6 && Y < 3) wd = 4;
+                if (wd >= 4 && Y < 2) wd = 0;
+                wd_row[b] = wd;
+            }
             /* Tile row boundaries: filter as well, with the same min-level rule
              * (see the vertical pass above). */
-            for (X = 0; X < w; X += 4) {
-                int xx = (X << ssx) >> 2;
-                int xt_c = xx < mapw4 ? xx : mapw4 - 1;
-                stbv_u32 bu = blkid[(size_t)yt_c * b4stride + xt_c];
-                stbv_u32 bd = blkid[(size_t)yb_c * b4stride + xt_c];
-                int lu = (txlw[(size_t)yt_c * b4stride + xt_c] >> 3) & 7;
-                int ld = (txlw[(size_t)yb_c * b4stride + xt_c] >> 3) & 7;
-                if (bu != bd || lu != ld) {
-                    int bucket = lu < ld ? lu : ld;
-                    ptrdiff_t sb_p = stride;
-                    ptrdiff_t sa_p = 1;
-                    stbv_u16 *q0;
-                    int wd;
-                    if (bucket > (is_chroma ? 1 : 2)) bucket = is_chroma ? 1 : 2;
-                    if (bucket < 0) bucket = 0;
-                    if (lf_level) {
-                        L = lf_level[((size_t)yb_c * b4stride_lf + xt_c) * 2 + 1];
-                        if (!L) L = level_h;
-                    } else {
-                        L = level_h;
+            {
+                int xx = 0;
+                for (X = 0; X < w; X += 4, xx += xstep) {
+                    int xt_c = xx < mapw4 ? xx : mapw4 - 1;
+                    stbv_u32 bu = btop[xt_c];
+                    stbv_u32 bdn = bbot[xt_c];
+                    int lu = (ttop[xt_c] >> 3) & 7;
+                    int ld = (tbot[xt_c] >> 3) & 7;
+                    if (bu != bdn || lu != ld) {
+                        int bucket = lu < ld ? lu : ld;
+                        int wd;
+                        if (bucket > maxbucket) bucket = maxbucket;
+                        if (bucket < 0) bucket = 0;
+                        wd = wd_row[bucket];
+                        if (!wd) continue;
+                        if (lrow) {
+                            L = lrow[(size_t)xt_c * 2 + 1];
+                            if (!L) L = level_h;
+                        } else {
+                            L = level_h;
+                        }
+                        stb_av1_loop_filter_edge(p + (size_t)Y * stride + X,
+                                                 1, stride,
+                                                 lut_e[L], lut_i[L],
+                                                 L >> 4, wd, maxv, bd8);
                     }
-                    q0 = p + (size_t)Y * stride + X;
-                    wd = 4 << bucket;
-                    if (is_chroma) wd = 4 + 2 * bucket;
-                    if (wd >= 16 && Y < 7) wd = 8;
-                    if (wd >= 8 && Y < 4) wd = is_chroma ? 6 : 4;
-                    if (wd >= 6 && Y < 3) wd = 4;
-                    if (wd >= 4 && Y < 2) continue;
-                    stb_av1_loop_filter_edge(q0, sa_p, sb_p, lut_e[L], lut_i[L],
-                                             L >> 4, wd, maxv, bd8);
                 }
             }
         }
@@ -11486,12 +11505,162 @@ static int stb_av1_cdef_adjust_strength(int strength, unsigned var)
 
 /* --- Filter kernel --- */
 
+static int stb_av1_cdef_constrain_ns(int diff, int threshold, int shift)
+{
+    int adiff = diff < 0 ? -diff : diff;
+    int t = threshold - (adiff >> shift);
+    if (t < 0) t = 0;
+    if (t > adiff) t = adiff;
+    return diff < 0 ? -t : t;
+}
+
+static void stb_av1_cdef_off_dydx(int off, int *dy, int *dx)
+{
+    if (off >= 0)
+        *dy = (off + 6) / 12;
+    else
+        *dy = -(((-off) + 6) / 12);
+    *dx = off - *dy * 12;
+}
+
+/* Fast path for blocks whose full 2-pixel halo is inside the padded frame.
+ * Reads taps directly from the pre-CDEF source plane, avoiding the per-block
+ * 12x12 temporary copy and its per-pixel bounds checks. */
+static void stb_av1_cdef_filter_block_fast(const stbv_u16 *src, int src_stride,
+                                           int src_y0,
+                                           stbv_u16 *dst, int dst_stride,
+                                           int bx, int by,
+                                           int pri_strength, int sec_strength,
+                                           int dir, int damping,
+                                           int w, int h, int bitdepth_min_8)
+{
+    const stbv_i8 (*cdef_dirs)[2] = &stb_av1_cdef_directions[dir];
+    const stbv_u16 *sb = src + (size_t)(by - src_y0) * src_stride + bx;
+    stbv_u16 *db = dst + (size_t)by * dst_stride + bx;
+    int pri_dy[2][2], pri_dx[2][2];
+    int s0_dy[2][2], s0_dx[2][2];
+    int s1_dy[2][2], s1_dx[2][2];
+    int k, y, x;
+
+    for (k = 0; k < 2; k++) {
+        int off, dy, dx;
+        off = cdef_dirs[2][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        pri_dy[k][0] = dy; pri_dx[k][0] = dx;
+        pri_dy[k][1] = -dy; pri_dx[k][1] = -dx;
+        off = cdef_dirs[4][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        s0_dy[k][0] = dy; s0_dx[k][0] = dx;
+        s0_dy[k][1] = -dy; s0_dx[k][1] = -dx;
+        off = cdef_dirs[0][k];
+        stb_av1_cdef_off_dydx(off, &dy, &dx);
+        s1_dy[k][0] = dy; s1_dx[k][0] = dx;
+        s1_dy[k][1] = -dy; s1_dx[k][1] = -dx;
+    }
+
+    if (pri_strength) {
+        int pri_tap = 4 - ((pri_strength >> bitdepth_min_8) & 1);
+        int pri_shift = damping - stb_av1_cdef_ulog2((unsigned)pri_strength);
+        int tap0 = pri_tap;
+        int tap1 = (pri_tap & 3) | 2;
+        if (pri_shift < 0) pri_shift = 0;
+
+        if (sec_strength) {
+            int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
+            for (y = 0; y < h; y++) {
+                const stbv_u16 *cr = sb + y * src_stride;
+                stbv_u16 *dr = db + y * dst_stride;
+                const stbv_u16 *p00 = sb + (y + pri_dy[0][0]) * src_stride + pri_dx[0][0];
+                const stbv_u16 *p01 = sb + (y + pri_dy[0][1]) * src_stride + pri_dx[0][1];
+                const stbv_u16 *p10 = sb + (y + pri_dy[1][0]) * src_stride + pri_dx[1][0];
+                const stbv_u16 *p11 = sb + (y + pri_dy[1][1]) * src_stride + pri_dx[1][1];
+                const stbv_u16 *s00 = sb + (y + s0_dy[0][0]) * src_stride + s0_dx[0][0];
+                const stbv_u16 *s01 = sb + (y + s0_dy[0][1]) * src_stride + s0_dx[0][1];
+                const stbv_u16 *s10 = sb + (y + s0_dy[1][0]) * src_stride + s0_dx[1][0];
+                const stbv_u16 *s11 = sb + (y + s0_dy[1][1]) * src_stride + s0_dx[1][1];
+                const stbv_u16 *t00 = sb + (y + s1_dy[0][0]) * src_stride + s1_dx[0][0];
+                const stbv_u16 *t01 = sb + (y + s1_dy[0][1]) * src_stride + s1_dx[0][1];
+                const stbv_u16 *t10 = sb + (y + s1_dy[1][0]) * src_stride + s1_dx[1][0];
+                const stbv_u16 *t11 = sb + (y + s1_dy[1][1]) * src_stride + s1_dx[1][1];
+                for (x = 0; x < w; x++) {
+                    int px = cr[x];
+                    int sum = 0;
+                    int min = px, max = px;
+                    int v;
+                    v = p00[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p01[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p10[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = p11[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = s11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    v = t11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift); if (v < min) min = v; if (v > max) max = v;
+                    dr[x] = (stbv_u16)stb_av1_cdef_iclip(
+                        px + ((sum - (sum < 0) + 8) >> 4), min, max);
+                }
+            }
+        } else {
+            for (y = 0; y < h; y++) {
+                const stbv_u16 *cr = sb + y * src_stride;
+                stbv_u16 *dr = db + y * dst_stride;
+                const stbv_u16 *p00 = sb + (y + pri_dy[0][0]) * src_stride + pri_dx[0][0];
+                const stbv_u16 *p01 = sb + (y + pri_dy[0][1]) * src_stride + pri_dx[0][1];
+                const stbv_u16 *p10 = sb + (y + pri_dy[1][0]) * src_stride + pri_dx[1][0];
+                const stbv_u16 *p11 = sb + (y + pri_dy[1][1]) * src_stride + pri_dx[1][1];
+                for (x = 0; x < w; x++) {
+                    int px = cr[x];
+                    int sum = 0;
+                    int v;
+                    v = p00[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p01[x]; sum += tap0 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p10[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    v = p11[x]; sum += tap1 * stb_av1_cdef_constrain_ns(v - px, pri_strength, pri_shift);
+                    dr[x] = (stbv_u16)(px + ((sum - (sum < 0) + 8) >> 4));
+                }
+            }
+        }
+    } else if (sec_strength) {
+        int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
+        for (y = 0; y < h; y++) {
+            const stbv_u16 *cr = sb + y * src_stride;
+            stbv_u16 *dr = db + y * dst_stride;
+            const stbv_u16 *s00 = sb + (y + s0_dy[0][0]) * src_stride + s0_dx[0][0];
+            const stbv_u16 *s01 = sb + (y + s0_dy[0][1]) * src_stride + s0_dx[0][1];
+            const stbv_u16 *s10 = sb + (y + s0_dy[1][0]) * src_stride + s0_dx[1][0];
+            const stbv_u16 *s11 = sb + (y + s0_dy[1][1]) * src_stride + s0_dx[1][1];
+            const stbv_u16 *t00 = sb + (y + s1_dy[0][0]) * src_stride + s1_dx[0][0];
+            const stbv_u16 *t01 = sb + (y + s1_dy[0][1]) * src_stride + s1_dx[0][1];
+            const stbv_u16 *t10 = sb + (y + s1_dy[1][0]) * src_stride + s1_dx[1][0];
+            const stbv_u16 *t11 = sb + (y + s1_dy[1][1]) * src_stride + s1_dx[1][1];
+            for (x = 0; x < w; x++) {
+                int px = cr[x];
+                int sum = 0;
+                int v;
+                v = s00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = s11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t00[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t01[x]; sum += 2 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t10[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                v = t11[x]; sum += 1 * stb_av1_cdef_constrain_ns(v - px, sec_strength, sec_shift);
+                dr[x] = (stbv_u16)(px + ((sum - (sum < 0) + 8) >> 4));
+            }
+        }
+    }
+}
+
 /* Filter a w*h block (w,h in {4,8}).
  * dst points to the block in the frame buffer.
  * dst_stride, frame_w, frame_h: frame geometry.
  * bx, by: block position in pixels within the frame.
  * edges: CDEF_HAVE_* flags (currently unused — edge pixels are clamped). */
 static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
+                                       int src_y0,
                                        stbv_u16 *dst, int dst_stride,
                                        int bx, int by,
                                        int frame_w, int frame_h,
@@ -11505,6 +11674,14 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
     stbv_i16 *tmp = tmp_buf + 2 * tmp_stride + 2;
     const stbv_i8 (*cdef_dirs)[2] = &stb_av1_cdef_directions[dir];
     int x, y, k;
+
+    if (bx >= 2 && by >= 2 && bx + w + 2 <= frame_w && by + h + 2 <= frame_h) {
+        stb_av1_cdef_filter_block_fast(src, src_stride, src_y0,
+                                       dst, dst_stride,
+                                       bx, by, pri_strength, sec_strength,
+                                       dir, damping, w, h, bitdepth_min_8);
+        return;
+    }
 
     /* Fill tmp with the block + 2-pixel padding on each side.
      * Read from src (pre-CDEF copy) for all pixels. For taps outside the
@@ -11521,7 +11698,8 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             if (fx < 0 || fx >= frame_w || fy < 0 || fy >= frame_h)
                 tmp[y * tmp_stride + x] = (stbv_i16)(-32768);
             else
-                tmp[y * tmp_stride + x] = (stbv_i16)src[fy * src_stride + fx];
+                tmp[y * tmp_stride + x] =
+                    (stbv_i16)src[(size_t)(fy - src_y0) * src_stride + fx];
         }
     }
 
@@ -11536,7 +11714,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
             for (y = 0; y < h; y++) {
                 for (x = 0; x < w; x++) {
-                    int px = src[(by + y) * src_stride + (bx + x)];
+                    int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                     int sum = 0;
                     int max = px, min = px;
                     int pri_tap_k = pri_tap;
@@ -11582,7 +11760,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
             /* Primary only, no secondary. */
             for (y = 0; y < h; y++) {
                 for (x = 0; x < w; x++) {
-                    int px = src[(by + y) * src_stride + (bx + x)];
+                    int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                     int sum = 0;
                     int pri_tap_k = pri_tap;
                     for (k = 0; k < 2; k++) {
@@ -11603,7 +11781,7 @@ static void stb_av1_cdef_filter_block(const stbv_u16 *src, int src_stride,
         int sec_shift = damping - stb_av1_cdef_ulog2((unsigned)sec_strength);
         for (y = 0; y < h; y++) {
             for (x = 0; x < w; x++) {
-                int px = src[(by + y) * src_stride + (bx + x)];
+                int px = src[(size_t)(by + y - src_y0) * src_stride + (bx + x)];
                 int sum = 0;
                 for (k = 0; k < 2; k++) {
                     int off1 = cdef_dirs[4][k];
@@ -11656,60 +11834,85 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
     int fw8 = (frame_w + 7) & ~7;
     int fh8 = (frame_h + 7) & ~7;
     int sb64_x, sb64_y;
-    /* Source copies: CDEF reads from these, writes to the original planes. */
+    /* Rolling band snapshots of the pre-CDEF source: CDEF reads from these
+     * while writing filtered results to the original planes.  A 64-row SB
+     * band needs 68 rows (64 + 2-pixel halo above and below); the previous
+     * band's last two snapshot rows supply the next band's top halo. */
     stbv_u16 *src_y = NULL, *src_u = NULL, *src_v = NULL;
+    int src_y_y0 = 0, src_u_y0 = 0, src_v_y0 = 0;
     if (!cdef_idx_grid || !plane_y) return;
 
-    /* Allocate source copies. Copy row-by-row from the plane (which is
-     * stbv_u16 * but allocated with stb_avif_calloc(stride*(h+64), 1)).
-     * We match the decoder's actual u16 access pattern.
-     * Rows through the padded extent hold true reconstructed content
-     * (see recon padding); rows beyond are left zero by calloc. */
-    {
-        size_t y_rows = (size_t)(frame_h + 64);
-        size_t uv_h = (frame_h + ss_ver) >> ss_ver;
-        size_t uv_rows = uv_h + 32;
-        int uv_h8 = (int)(((fh8 + ss_ver) >> ss_ver));
-        int r;
-        src_y = (stbv_u16 *)calloc((size_t)stride_y * y_rows, sizeof(stbv_u16));
-        if (src_y) {
-            int copy_rows = fh8 < (int)y_rows ? fh8 : (int)y_rows;
-            for (r = 0; r < copy_rows; r++)
-                memcpy(src_y + r * stride_y, plane_y + r * stride_y,
-                       (size_t)stride_y * sizeof(stbv_u16));
-        }
-        if (plane_u) {
-            int ch = (frame_h + ss_ver) >> ss_ver;
-            int need = uv_h8 > ch ? uv_h8 : ch;
-            src_u = (stbv_u16 *)calloc((size_t)stride_u * uv_rows, sizeof(stbv_u16));
-            if (src_u) {
-                int lim = need < (int)uv_rows ? need : (int)uv_rows;
-                for (r = 0; r < lim; r++)
-                    memcpy(src_u + r * stride_u, plane_u + r * stride_u,
-                           (size_t)stride_u * sizeof(stbv_u16));
-            }
-        }
-        if (plane_v) {
-            int ch = (frame_h + ss_ver) >> ss_ver;
-            int need = uv_h8 > ch ? uv_h8 : ch;
-            src_v = (stbv_u16 *)calloc((size_t)stride_v * uv_rows, sizeof(stbv_u16));
-            if (src_v) {
-                int lim = need < (int)uv_rows ? need : (int)uv_rows;
-                for (r = 0; r < lim; r++)
-                    memcpy(src_v + r * stride_v, plane_v + r * stride_v,
-                           (size_t)stride_v * sizeof(stbv_u16));
-            }
-        }
-    }
-    if (!src_y) goto cleanup;
+    src_y = (stbv_u16 *)calloc((size_t)stride_y * 68, sizeof(stbv_u16));
+    if (plane_u)
+        src_u = (stbv_u16 *)calloc((size_t)stride_u * 68, sizeof(stbv_u16));
+    if (plane_v)
+        src_v = (stbv_u16 *)calloc((size_t)stride_v * 68, sizeof(stbv_u16));
+    if (!src_y || (plane_u && !src_u) || (plane_v && !src_v)) goto cleanup;
 
     for (sb64_y = 0; sb64_y < sb64_rows; sb64_y++) {
+        {
+            int by0 = sb64_y * 64;
+            int ch8v = fh8 >> ss_ver;
+            int cby0 = by0 >> ss_ver;
+            int cbh_full = 64 >> ss_ver;
+            int cbh_copy = ((by0 + 64 < fh8 ? by0 + 64 : fh8) - by0) >> ss_ver;
+            int local, absrow;
+            src_y_y0 = by0 - 2;
+            if (sb64_y > 0) {
+                memcpy(src_y, src_y + (size_t)64 * stride_y,
+                       (size_t)stride_y * sizeof(stbv_u16));
+                memcpy(src_y + stride_y, src_y + (size_t)65 * stride_y,
+                       (size_t)stride_y * sizeof(stbv_u16));
+            }
+            for (local = 2; local < 68; local++) {
+                absrow = src_y_y0 + local;
+                if (absrow >= 0 && absrow < fh8)
+                    memcpy(src_y + (size_t)local * stride_y,
+                           plane_y + (size_t)absrow * stride_y,
+                           (size_t)stride_y * sizeof(stbv_u16));
+            }
+            if (src_u) {
+                src_u_y0 = cby0 - 2;
+                if (sb64_y > 0) {
+                    memcpy(src_u, src_u + (size_t)cbh_full * stride_u,
+                           (size_t)stride_u * sizeof(stbv_u16));
+                    memcpy(src_u + stride_u,
+                           src_u + (size_t)(cbh_full + 1) * stride_u,
+                           (size_t)stride_u * sizeof(stbv_u16));
+                }
+                for (local = 2; local < cbh_copy + 4; local++) {
+                    absrow = src_u_y0 + local;
+                    if (absrow >= 0 && absrow < ch8v)
+                        memcpy(src_u + (size_t)local * stride_u,
+                               plane_u + (size_t)absrow * stride_u,
+                               (size_t)stride_u * sizeof(stbv_u16));
+                }
+            }
+            if (src_v) {
+                src_v_y0 = cby0 - 2;
+                if (sb64_y > 0) {
+                    memcpy(src_v, src_v + (size_t)cbh_full * stride_v,
+                           (size_t)stride_v * sizeof(stbv_u16));
+                    memcpy(src_v + stride_v,
+                           src_v + (size_t)(cbh_full + 1) * stride_v,
+                           (size_t)stride_v * sizeof(stbv_u16));
+                }
+                for (local = 2; local < cbh_copy + 4; local++) {
+                    absrow = src_v_y0 + local;
+                    if (absrow >= 0 && absrow < ch8v)
+                        memcpy(src_v + (size_t)local * stride_v,
+                               plane_v + (size_t)absrow * stride_v,
+                               (size_t)stride_v * sizeof(stbv_u16));
+                }
+            }
+        }
         for (sb64_x = 0; sb64_x < sb64_cols; sb64_x++) {
             int cdef_idx = cdef_idx_grid[sb64_y * cdef_grid_stride + sb64_x];
             int bx, by;
             int y_pri_lvl, y_sec_lvl, uv_pri_lvl, uv_sec_lvl;
             int edges;
             int bw, bh;
+            int luma_dirs[64];
 
             if (cdef_idx < 0) continue;
 
@@ -11769,8 +11972,9 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                         if (lx + 8 < bw) bedges |= CDEF_HAVE_RIGHT;
                         if (y_pri_lvl || uv_pri_lvl) {
                             block_dir = stb_av1_cdef_find_dir(
-                                &src_y[(by + ly) * stride_y + (bx + lx)], stride_y,
+                                &src_y[(size_t)(by + ly - src_y_y0) * stride_y + (bx + lx)], stride_y,
                                 &block_var, bitdepth_min_8);
+                            luma_dirs[(ly >> 3) * 8 + (lx >> 3)] = block_dir;
                             block_y_pri_lvl = stb_av1_cdef_adjust_strength(
                                 y_pri[cdef_idx] << bitdepth_min_8, block_var);
                         }
@@ -11779,7 +11983,7 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                         if (y_pri_lvl) {
                             if (block_y_pri_lvl || y_sec_lvl) {
                                 stb_av1_cdef_filter_block(
-                                    src_y, stride_y, plane_y, stride_y,
+                                    src_y, stride_y, src_y_y0, plane_y, stride_y,
                                     bx + lx, by + ly,
                                     fw8, fh8,
                                     block_y_pri_lvl, y_sec_lvl,
@@ -11788,7 +11992,7 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                             }
                         } else if (y_sec_lvl) {
                             stb_av1_cdef_filter_block(
-                                src_y, stride_y, plane_y, stride_y,
+                                src_y, stride_y, src_y_y0, plane_y, stride_y,
                                 bx + lx, by + ly,
                                 fw8, fh8,
                                 0, y_sec_lvl,
@@ -11847,14 +12051,12 @@ static void stb_av1_cdef_frame(stbv_u16 *plane_y, stbv_u16 *plane_u,
                             if (lx + 8 < bw) cbedges |= CDEF_HAVE_RIGHT;
                             /* Direction from the co-located luma 8x8 block. */
                             if (uv_pri_lvl) {
-                                unsigned luma_var;
-                                int luma_dir = stb_av1_cdef_find_dir(
-                                    &src_y[(by + ly) * stride_y + (bx + lx)], stride_y,
-                                    &luma_var, bitdepth_min_8);
+                                int luma_dir = luma_dirs[(ly >> 3) * 8 + (lx >> 3)];
                                 uvdir = uv_dir[luma_dir];
                             }
                             stb_av1_cdef_filter_block(
-                                src, stride, plane, stride,
+                                src, stride, pl == 1 ? src_u_y0 : src_v_y0,
+                                plane, stride,
                                 cx, cy,
                                 cw8, ch8,
                                 uv_pri_lvl, uv_sec_lvl,
@@ -12070,21 +12272,47 @@ static void stbv_av1_wiener_filter_h(unsigned short *dst, const unsigned short *
     const int round_off_h = 1 << (round_bits_h - 1);
     const int round_offset = 1 << (bit_depth + 6);
     const int clip_limit = 1 << (bit_depth + 1 + 7 - round_bits_h);
-    int x;
+    const int left_ok = left_off > 0;
+    const int fh0 = fh[0], fh1 = fh[1], fh2 = fh[2], fh3 = fh[3];
+    const int fh4 = fh[4], fh5 = fh[5], fh6 = fh[6];
+    int x, xs, xe;
+    (void)src_stride;
+
+    if (left_ok && have_right) {
+        for (x = 0; x < w; x++) {
+            const unsigned short *s = src + x;
+            int sum = round_offset +
+                s[-3] * fh0 + s[-2] * fh1 + s[-1] * fh2 +
+                s[ 0] * fh3 + s[ 1] * fh4 + s[ 2] * fh5 + s[ 3] * fh6;
+            dst[x] = (unsigned short)((sum + round_off_h) >> round_bits_h);
+            if (dst[x] > (unsigned short)(clip_limit - 1))
+                dst[x] = (unsigned short)(clip_limit - 1);
+        }
+        return;
+    }
+
+    xs = left_ok ? 0 : 3;
+    if (xs > w) xs = w;
+    xe = have_right ? w : (w > 3 ? w - 3 : 0);
+    if (xe < xs) xe = xs;
+
     for (x = 0; x < w; x++) {
-        int sum = round_offset;
-        int i;
-        for (i = 0; i < 7; i++) {
-            int idx = x + i - 3;
-            int px;
-            if (idx < 0) {
-                if (left_off > 0) px = src[idx];
-                else px = src[0];
-            } else if (idx >= w) {
-                if (have_right) px = src[idx];
-                else px = src[w - 1];
-            } else px = src[idx];
-            sum += px * fh[i];
+        int sum, i;
+        if (x >= xs && x < xe) {
+            const unsigned short *s = src + x;
+            sum = round_offset +
+                s[-3] * fh0 + s[-2] * fh1 + s[-1] * fh2 +
+                s[ 0] * fh3 + s[ 1] * fh4 + s[ 2] * fh5 + s[ 3] * fh6;
+        } else {
+            sum = round_offset;
+            for (i = 0; i < 7; i++) {
+                int idx = x + i - 3;
+                int px;
+                if (idx < 0) px = left_ok ? src[idx] : src[0];
+                else if (idx >= w) px = have_right ? src[idx] : src[w - 1];
+                else px = src[idx];
+                sum += px * fh[i];
+            }
         }
         dst[x] = (unsigned short)((sum + round_off_h) >> round_bits_h);
         if (dst[x] > (unsigned short)(clip_limit - 1))
@@ -12109,18 +12337,22 @@ static void stbv_av1_wiener_hv(unsigned short *p, unsigned short **ptrs,
     stbv_av1_wiener_filter_h(tmp, src, src_stride, w, fh, bit_depth, left_off, have_right);
 
     /* V-filter: 6 stored rows + 1 new row in tmp */
-    for (i = 0; i < w; i++) {
-        int sum = -round_offset;
-        int k;
-        for (k = 0; k < 6; k++)
-            sum += ptrs[k][i] * fv[k];
-        sum += tmp[i] * fv[6];
-        p[i] = stbv_av1_lr_clip16((sum + round_off_v) >> round_bits_v, maxv);
+    {
+        const unsigned short *q0 = ptrs[0], *q1 = ptrs[1], *q2 = ptrs[2];
+        const unsigned short *q3 = ptrs[3], *q4 = ptrs[4], *q5 = ptrs[5];
+        const int fv0 = fv[0], fv1 = fv[1], fv2 = fv[2];
+        const int fv3 = fv[3], fv4 = fv[4], fv5 = fv[5], fv6 = fv[6];
+        for (i = 0; i < w; i++) {
+            int sum = -round_offset +
+                q0[i] * fv0 + q1[i] * fv1 + q2[i] * fv2 +
+                q3[i] * fv3 + q4[i] * fv4 + q5[i] * fv5 +
+                tmp[i] * fv6;
+            p[i] = stbv_av1_lr_clip16((sum + round_off_v) >> round_bits_v, maxv);
+        }
     }
 
     /* Copy tmp into ptrs[6] and rotate */
-    for (i = 0; i < w; i++)
-        ptrs[6][i] = tmp[i];
+    memcpy(ptrs[6], tmp, (size_t)w * sizeof(unsigned short));
     for (i = 0; i < 6; i++)
         ptrs[i] = ptrs[i + 1];
     ptrs[6] = ptrs[0];
@@ -12136,13 +12368,18 @@ static void stbv_av1_wiener_v_only(unsigned short *p, unsigned short **ptrs,
     const int round_offset = 1 << (bit_depth + (round_bits_v - 1));
     const int maxv = (1 << bit_depth) - 1;
     int i;
-    for (i = 0; i < w; i++) {
-        int sum = -round_offset;
-        int k;
-        for (k = 0; k < 6; k++)
-            sum += ptrs[k][i] * fv[k];
-        sum += ptrs[5][i] * fv[6];
-        p[i] = stbv_av1_lr_clip16((sum + round_off_v) >> round_bits_v, maxv);
+    {
+        const unsigned short *q0 = ptrs[0], *q1 = ptrs[1], *q2 = ptrs[2];
+        const unsigned short *q3 = ptrs[3], *q4 = ptrs[4], *q5 = ptrs[5];
+        const int fv0 = fv[0], fv1 = fv[1], fv2 = fv[2];
+        const int fv3 = fv[3], fv4 = fv[4], fv5 = fv[5], fv6 = fv[6];
+        for (i = 0; i < w; i++) {
+            int sum = -round_offset +
+                q0[i] * fv0 + q1[i] * fv1 + q2[i] * fv2 +
+                q3[i] * fv3 + q4[i] * fv4 + q5[i] * fv5 +
+                q5[i] * fv6;
+            p[i] = stbv_av1_lr_clip16((sum + round_off_v) >> round_bits_v, maxv);
+        }
     }
     for (i = 0; i < 5; i++)
         ptrs[i] = ptrs[i + 1];
@@ -12158,7 +12395,8 @@ static void stbv_av1_wiener_plane(unsigned short *plane, int stride,
                                    int ux0, int stripe_y, int uw, int stripe_h,
                                    const signed char *raw_fv, const signed char *raw_fh,
                                    int bit_depth,
-                                   const unsigned short *lpf, int lpf_stride,
+                                   const unsigned short *lpf_top,
+                                   const unsigned short *lpf_bottom, int lpf_stride,
                                    int have_top, int have_bottom, int have_right)
 {
     unsigned short hor[6 * STBV_LR_REST_UNIT_STRIDE];
@@ -12167,7 +12405,6 @@ static void stbv_av1_wiener_plane(unsigned short *plane, int stride,
     int i, h;
     const unsigned short *src;
     unsigned short *p;
-    const unsigned short *lpf_bottom;
 
     if (uw <= 0 || stripe_h <= 0) return;
 
@@ -12184,22 +12421,16 @@ static void stbv_av1_wiener_plane(unsigned short *plane, int stride,
     fv[2] = fv[4] = raw_fv[2];
     fv[3] = (signed short)(128 - (fv[0] + fv[1] + fv[2]) * 2);
 
-    /* lpf_bottom = lpf + stripe_h*stride.
-     * The caller positions lpf at padded row (stripe_y+2) for have_top,
-     * so lpf_bottom lands at padded row (stripe_y+2+stripe_h) = frame row (stripe_y+stripe_h).
-     * For !have_top, lpf is at padded row 2, lpf_bottom = padded row (2+stripe_h). */
-    lpf_bottom = lpf + stripe_h * lpf_stride;
-
+    /* lpf_top points at the two deblocked context rows above the stripe;
+     * lpf_bottom at the two below it. */
     p = plane + stripe_y * stride + ux0;
     /* All source reads come from the pristine pre-LR snapshot (dav1d's
      * backups); only outputs go to plane. */
-    src = srcbase ? srcbase + stripe_y * stride + ux0 : p;
+    src = srcbase ? srcbase + ux0 : p;
     h = stripe_h;
 
     if (have_top) {
-        /* In dav1d, lpf_top = lpf - 2*stride. lpf points to the start of
-         * the lpf data for this stripe (advanced by 4*stride per stripe). */
-        const unsigned short *lpf_top = lpf - 2 * lpf_stride;
+        const unsigned short *lpf_top_p = lpf_top;
 
         ptrs[0] = rows[0];
         ptrs[1] = rows[0];
@@ -12209,9 +12440,9 @@ static void stbv_av1_wiener_plane(unsigned short *plane, int stride,
         ptrs[5] = rows[2];
 
         /* H-filter 2 lpf rows (deblocked, pre-LR) */
-        stbv_av1_wiener_filter_h(rows[0], lpf_top, lpf_stride, uw, fh, bit_depth, ux0, have_right);
-        lpf_top += lpf_stride;
-        stbv_av1_wiener_filter_h(rows[1], lpf_top, lpf_stride, uw, fh, bit_depth, ux0, have_right);
+        stbv_av1_wiener_filter_h(rows[0], lpf_top_p, lpf_stride, uw, fh, bit_depth, ux0, have_right);
+        lpf_top_p += lpf_stride;
+        stbv_av1_wiener_filter_h(rows[1], lpf_top_p, lpf_stride, uw, fh, bit_depth, ux0, have_right);
 
         /* H-filter 1st src row */
         stbv_av1_wiener_filter_h(rows[2], src, stride, uw, fh, bit_depth, ux0, have_right);
@@ -12231,10 +12462,6 @@ static void stbv_av1_wiener_plane(unsigned short *plane, int stride,
 
         if (--h <= 0) goto v3;
     } else {
-        /* For !LR_HAVE_TOP, lpf is at padded row 2 (base position).
-         * lpf_bottom = lpf + stripe_h*stride. */
-        lpf_bottom = lpf + stripe_h * lpf_stride;
-
         ptrs[0] = rows[0];
         ptrs[1] = rows[0];
         ptrs[2] = rows[0];
@@ -12334,22 +12561,45 @@ static const unsigned char stbv_av1_sgr_x_by_x[256] = {
       0
 };
 
+#define STBV_AV1_SGR_BUF (384 + 16)
+
+/* Per-frame scratch reused by all SGR stripe units.  Previously each unit
+ * heap-allocated (and zeroed) the ring buffers and output rows, which for a
+ * large frame meant thousands of allocations per plane. */
+typedef struct stbv_av1_sgr_scratch {
+    int sumsq[8 * STBV_AV1_SGR_BUF];
+    int sum[8 * STBV_AV1_SGR_BUF];
+    int A[6 * STBV_AV1_SGR_BUF];
+    int B[6 * STBV_AV1_SGR_BUF];
+    signed short tmp[2][64 * 384];
+} stbv_av1_sgr_scratch;
+
 /* Box3 horizontal: sum and sumsq for 3-wide box at each x position */
 static void stbv_av1_sgr_box3_row_h(int *sumsq, int *sum,
                                     const unsigned short *src, int w, int ex0)
 {
     /* x ranges from -1 to w inclusive; indices into sum/sumsq are offset by +1 */
-    int a, b, c, x;
+    int s0, s1, s2, q0, q1, q2, s, q, x, last;
     sumsq++; sum++;
-    a = (ex0 >= 2) ? src[-2] : src[0];
-    b = (ex0 >= 1) ? src[-1] : src[0];
-    for (x = -1; x <= w; x++) {
-        int px = x + 1;
-        c = (px < w) ? src[px] : src[w - 1];
-        sum[x] = a + b + c;
-        sumsq[x] = a * a + b * b + c * c;
-        a = b;
-        b = c;
+    last = src[w - 1];
+    s0 = (ex0 >= 2) ? src[-2] : src[0];
+    s1 = (ex0 >= 1) ? src[-1] : src[0];
+    s2 = src[0];
+    q0 = s0 * s0; q1 = s1 * s1; q2 = s2 * s2;
+    s = s0 + s1 + s2;
+    q = q0 + q1 + q2;
+    sum[-1] = s;
+    sumsq[-1] = q;
+    for (x = 0; x <= w; x++) {
+        int nc = (x + 1 < w) ? src[x + 1] : last;
+        int nq = nc * nc;
+        s += nc - s0;
+        q += nq - q0;
+        sum[x] = s;
+        sumsq[x] = q;
+        s0 = s1; q0 = q1;
+        s1 = s2; q1 = q2;
+        s2 = nc; q2 = nq;
     }
 }
 
@@ -12357,18 +12607,33 @@ static void stbv_av1_sgr_box3_row_h(int *sumsq, int *sum,
 static void stbv_av1_sgr_box5_row_h(int *sumsq, int *sum,
                                     const unsigned short *src, int w, int ex0)
 {
-    int a, b, c, d, x;
+    int s0, s1, s2, s3, s4;
+    int q0, q1, q2, q3, q4, s, q, x, last;
     sumsq++; sum++;
-    a = (ex0 >= 3) ? src[-3] : src[0];
-    b = (ex0 >= 2) ? src[-2] : src[0];
-    c = (ex0 >= 1) ? src[-1] : src[0];
-    d = src[0];
-    for (x = -1; x <= w; x++) {
-        int px = x + 2;
-        int e = (px < w) ? src[px] : src[w - 1];
-        sum[x] = a + b + c + d + e;
-        sumsq[x] = a*a + b*b + c*c + d*d + e*e;
-        a = b; b = c; c = d; d = e;
+    last = src[w - 1];
+    s0 = (ex0 >= 3) ? src[-3] : src[0];
+    s1 = (ex0 >= 2) ? src[-2] : src[0];
+    s2 = (ex0 >= 1) ? src[-1] : src[0];
+    s3 = src[0];
+    s4 = (1 < w) ? src[1] : last;
+    q0 = s0 * s0; q1 = s1 * s1; q2 = s2 * s2;
+    q3 = s3 * s3; q4 = s4 * s4;
+    s = s0 + s1 + s2 + s3 + s4;
+    q = q0 + q1 + q2 + q3 + q4;
+    sum[-1] = s;
+    sumsq[-1] = q;
+    for (x = 0; x <= w; x++) {
+        int nc = (x + 2 < w) ? src[x + 2] : last;
+        int nq = nc * nc;
+        s += nc - s0;
+        q += nq - q0;
+        sum[x] = s;
+        sumsq[x] = q;
+        s0 = s1; q0 = q1;
+        s1 = s2; q1 = q2;
+        s2 = s3; q2 = q3;
+        s3 = s4; q3 = q4;
+        s4 = nc; q4 = nq;
     }
 }
 
@@ -12377,10 +12642,12 @@ static void stbv_av1_sgr_box3_row_v(const int *const *sumsq_h,
                                     const int *const *sum_h,
                                     int *sumsq_out, int *sum_out, int w)
 {
+    const int *q0 = sumsq_h[0], *q1 = sumsq_h[1], *q2 = sumsq_h[2];
+    const int *s0 = sum_h[0], *s1 = sum_h[1], *s2 = sum_h[2];
     int x;
     for (x = 0; x < w + 2; x++) {
-        sumsq_out[x] = sumsq_h[0][x] + sumsq_h[1][x] + sumsq_h[2][x];
-        sum_out[x] = sum_h[0][x] + sum_h[1][x] + sum_h[2][x];
+        sumsq_out[x] = q0[x] + q1[x] + q2[x];
+        sum_out[x] = s0[x] + s1[x] + s2[x];
     }
 }
 
@@ -12389,12 +12656,14 @@ static void stbv_av1_sgr_box5_row_v(const int *const *sumsq_h,
                                     const int *const *sum_h,
                                     int *sumsq_out, int *sum_out, int w)
 {
+    const int *q0 = sumsq_h[0], *q1 = sumsq_h[1], *q2 = sumsq_h[2];
+    const int *q3 = sumsq_h[3], *q4 = sumsq_h[4];
+    const int *s0 = sum_h[0], *s1 = sum_h[1], *s2 = sum_h[2];
+    const int *s3 = sum_h[3], *s4 = sum_h[4];
     int x;
     for (x = 0; x < w + 2; x++) {
-        sumsq_out[x] = sumsq_h[0][x]+sumsq_h[1][x]+sumsq_h[2][x]
-                       +sumsq_h[3][x]+sumsq_h[4][x];
-        sum_out[x] = sum_h[0][x]+sum_h[1][x]+sum_h[2][x]
-                     +sum_h[3][x]+sum_h[4][x];
+        sumsq_out[x] = q0[x]+q1[x]+q2[x]+q3[x]+q4[x];
+        sum_out[x] = s0[x]+s1[x]+s2[x]+s3[x]+s4[x];
     }
 }
 
@@ -12460,14 +12729,16 @@ static void stbv_av1_sgr_finish_filter_row1(signed short *tmp,
                                             const int *const *B_ptrs,
                                             int w)
 {
+    const int *a0 = A_ptrs[0], *a1 = A_ptrs[1], *a2 = A_ptrs[2];
+    const int *b0 = B_ptrs[0], *b1 = B_ptrs[1], *b2 = B_ptrs[2];
     int i;
     for (i = 0; i < w; i++) {
-        int a = (B_ptrs[1][i+1]+B_ptrs[1][i]+B_ptrs[1][i+2]
-                +B_ptrs[0][i+1]+B_ptrs[2][i+1]) * 4
-               +(B_ptrs[0][i]+B_ptrs[2][i]+B_ptrs[0][i+2]+B_ptrs[2][i+2]) * 3;
-        int b = (A_ptrs[1][i+1]+A_ptrs[1][i]+A_ptrs[1][i+2]
-                +A_ptrs[0][i+1]+A_ptrs[2][i+1]) * 4
-               +(A_ptrs[0][i]+A_ptrs[2][i]+A_ptrs[0][i+2]+A_ptrs[2][i+2]) * 3;
+        int a = (b1[i+1]+b1[i]+b1[i+2]
+                +b0[i+1]+b2[i+1]) * 4
+               +(b0[i]+b2[i]+b0[i+2]+b2[i+2]) * 3;
+        int b = (a1[i+1]+a1[i]+a1[i+2]
+                +a0[i+1]+a2[i+1]) * 4
+               +(a0[i]+a2[i]+a0[i+2]+a2[i+2]) * 3;
         tmp[i] = (signed short)((b - a * src[i] + (1 << 8)) >> 9);
     }
 }
@@ -12479,13 +12750,15 @@ static void stbv_av1_sgr_finish_filter_row2(signed short *tmp,
                                             const int *const *B_ptrs,
                                             int w, int h)
 {
+    const int *a0 = A_ptrs[0], *a1 = A_ptrs[1];
+    const int *b0 = B_ptrs[0], *b1 = B_ptrs[1];
     int i;
     /* First row: full 6-neighbor */
     for (i = 0; i < w; i++) {
-        int a = (B_ptrs[0][i+1]+B_ptrs[1][i+1])*6
-               +(B_ptrs[0][i]+B_ptrs[1][i]+B_ptrs[0][i+2]+B_ptrs[1][i+2])*5;
-        int b = (A_ptrs[0][i+1]+A_ptrs[1][i+1])*6
-               +(A_ptrs[0][i]+A_ptrs[1][i]+A_ptrs[0][i+2]+A_ptrs[1][i+2])*5;
+        int a = (b0[i+1]+b1[i+1])*6
+               +(b0[i]+b1[i]+b0[i+2]+b1[i+2])*5;
+        int b = (a0[i+1]+a1[i+1])*6
+               +(a0[i]+a1[i]+a0[i+2]+a1[i+2])*5;
         tmp[i] = (signed short)((b - a * src[i] + (1 << 8)) >> 9);
     }
     if (h <= 1) return;
@@ -12493,9 +12766,9 @@ static void stbv_av1_sgr_finish_filter_row2(signed short *tmp,
     tmp += 384;
     src += src_stride;
     for (i = 0; i < w; i++) {
-        int B = B_ptrs[1][i+1], A = A_ptrs[1][i+1];
-        int a = B*6 + (B_ptrs[1][i]+B_ptrs[1][i+2])*5;
-        int b = A*6 + (A_ptrs[1][i]+A_ptrs[1][i+2])*5;
+        int B = b1[i+1], A = a1[i+1];
+        int a = B*6 + (b1[i]+b1[i+2])*5;
+        int b = A*6 + (a1[i]+a1[i+2])*5;
         tmp[i] = (signed short)((b - a * src[i] + (1 << 7)) >> 8);
     }
 }
@@ -12541,11 +12814,16 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
                                       int frame_w, int frame_h,
                                       int ux0, int uy0, int uw, int uh,
                                       int s1,
-                                      const unsigned short *lpf, int lpf_stride)
+                                      const unsigned short *lpf_top,
+                                      const unsigned short *lpf_bottom,
+                                      int lpf_stride,
+                                      stbv_av1_sgr_scratch *scr)
 {
-    int BUF = 384 + 16;
-    int *sumsq_buf, *sum_buf;
-    int *A_buf, *B_buf;
+    int BUF = STBV_AV1_SGR_BUF;
+    int *sumsq_buf = scr->sumsq;
+    int *sum_buf = scr->sum;
+    int *A_buf = scr->A;
+    int *B_buf = scr->B;
     int *sumsq_rows[3], *sum_rows[3];
     int *A_ptrs[3], *B_ptrs[3];
     int *sumsq_ptrs[3], *sum_ptrs[3];
@@ -12555,18 +12833,6 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
 
     if (ux0 + ew > frame_w) ew = frame_w - ux0;
     if (ew <= 0 || uw <= 0 || uh <= 0) return;
-
-    sumsq_buf = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    sum_buf = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    A_buf = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    B_buf = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    if (!sumsq_buf || !sum_buf || !A_buf || !B_buf) {
-        if (sumsq_buf) stb_avif_free_internal(sumsq_buf);
-        if (sum_buf) stb_avif_free_internal(sum_buf);
-        if (A_buf) stb_avif_free_internal(A_buf);
-        if (B_buf) stb_avif_free_internal(B_buf);
-        return;
-    }
 
     for (i = 0; i < 3; i++) {
         sumsq_rows[i] = sumsq_buf + i * BUF;
@@ -12583,12 +12849,12 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
      * At the frame top (uy0==0) replicate the first SRC row instead
      * (dav1d !HAVE_TOP aliases everything at rows[0]). */
     if (uy0 == 0) {
-        const unsigned short *r0 = src + uy0 * src_stride + ux0;
+        const unsigned short *r0 = src + ux0;
         stbv_av1_sgr_box3_row_h(sumsq_ptrs[0], sum_ptrs[0], r0, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq_ptrs[1], sum_ptrs[1], r0, ew, ux0);
     } else {
-        const unsigned short *r0 = lpf;
-        const unsigned short *r1 = lpf + lpf_stride;
+        const unsigned short *r0 = lpf_top;
+        const unsigned short *r1 = lpf_top + lpf_stride;
         stbv_av1_sgr_box3_row_h(sumsq_ptrs[0], sum_ptrs[0], r0, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq_ptrs[1], sum_ptrs[1], r1, ew, ux0);
     }
@@ -12613,11 +12879,11 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
           * last SRC row instead (dav1d vert_2/odd tails). */
          if (y >= uh) {
              if (uy0 + uh < frame_h)
-                 src_ptr = lpf + (y + 2) * lpf_stride;
+                 src_ptr = lpf_bottom + (y - uh) * lpf_stride;
              else
-                 src_ptr = src + (frame_h - 1) * src_stride + ux0;
+                 src_ptr = src + (frame_h - 1 - uy0) * src_stride + ux0;
          } else
-             src_ptr = src + row_clamped * src_stride + ux0;
+             src_ptr = src + (row_clamped - uy0) * src_stride + ux0;
 
         stbv_av1_sgr_box3_row_h(sumsq_ptrs[2], sum_ptrs[2], src_ptr, ew, ux0);
         stbv_av1_sgr_box3_row_v((const int *const *)sumsq_ptrs, (const int *const *)sum_ptrs, A_ptrs[2], B_ptrs[2], uw);
@@ -12629,7 +12895,7 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
 
         if (y >= 2) {
             int out_y = uy0 + (y - 2);
-            const unsigned short *src_row = src + out_y * src_stride + ux0;
+            const unsigned short *src_row = src + (out_y - uy0) * src_stride + ux0;
             stbv_av1_sgr_finish_filter_row1(out_tmp + (y - 2) * 384,
                                             src_row,
                                             (const int *const *)A_ptrs,
@@ -12640,10 +12906,6 @@ static void stbv_av1_sgr_compute_3x3(signed short *out_tmp,
         stbv_av1_rotate3(B_ptrs);
     }
 
-    stb_avif_free_internal(sumsq_buf);
-    stb_avif_free_internal(sum_buf);
-    stb_avif_free_internal(A_buf);
-    stb_avif_free_internal(B_buf);
 }
 
 /* Standalone 3x3 SGR: compute + apply weight to dst */
@@ -12652,21 +12914,20 @@ static void stbv_av1_sgr_3x3(unsigned short *dst, int stride,
                               int frame_w, int frame_h,
                               int ux0, int uy0, int uw, int uh,
                               int s1, int w1,
-                              const unsigned short *lpf, int lpf_stride,
-                              int bit_depth)
+                              const unsigned short *lpf_top,
+                              const unsigned short *lpf_bottom, int lpf_stride,
+                              int bit_depth, stbv_av1_sgr_scratch *scr)
 {
     int y;
-    signed short *out_tmp;
+    signed short *out_tmp = scr->tmp[0];
     int maxv = (1 << bit_depth) - 1;
     if (uw <= 0 || uh <= 0) return;
-    out_tmp = (signed short *)stb_avif_calloc((size_t)uh * 384, sizeof(signed short));
-    if (!out_tmp) return;
     stbv_av1_sgr_compute_3x3(out_tmp, srcbase, stride, frame_w, frame_h,
-                              ux0, uy0, uw, uh, s1, lpf, lpf_stride);
+                              ux0, uy0, uw, uh, s1,
+                              lpf_top, lpf_bottom, lpf_stride, scr);
     for (y = 0; y < uh; y++)
         stbv_av1_sgr_weighted_row1(dst + (uy0 + y) * stride + ux0,
                                    out_tmp + y * 384, uw, w1, maxv);
-    stb_avif_free_internal(out_tmp);
 }
 
 /* ---- SGR 5x5 filter ---- */
@@ -12684,11 +12945,16 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
                                       int frame_w, int frame_h,
                                       int ux0, int uy0, int uw, int uh,
                                       int s0,
-                                      const unsigned short *lpf, int lpf_stride)
+                                      const unsigned short *lpf_top,
+                                      const unsigned short *lpf_bottom,
+                                      int lpf_stride,
+                                      stbv_av1_sgr_scratch *scr)
 {
-    int BUF = 384 + 16;
-    int *sumsq_buf, *sum_buf;
-    int *A_buf, *B_buf;
+    int BUF = STBV_AV1_SGR_BUF;
+    int *sumsq_buf = scr->sumsq;
+    int *sum_buf = scr->sum;
+    int *A_buf = scr->A;
+    int *B_buf = scr->B;
     int *sumsq_rows[5], *sum_rows[5];
     int *sumsq_ptrs[5], *sum_ptrs[5];
     int *A_ptrs[2], *B_ptrs[2];
@@ -12702,18 +12968,6 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
 
     if (ux0 + ew > frame_w) ew = frame_w - ux0;
     if (ew <= 0 || uw <= 0 || uh <= 0) return;
-
-    sumsq_buf = (int*)stb_avif_calloc((size_t)BUF * 5, sizeof(int));
-    sum_buf = (int*)stb_avif_calloc((size_t)BUF * 5, sizeof(int));
-    A_buf = (int*)stb_avif_calloc((size_t)BUF * 2, sizeof(int));
-    B_buf = (int*)stb_avif_calloc((size_t)BUF * 2, sizeof(int));
-    if (!sumsq_buf || !sum_buf || !A_buf || !B_buf) {
-        if (sumsq_buf) stb_avif_free_internal(sumsq_buf);
-        if (sum_buf) stb_avif_free_internal(sum_buf);
-        if (A_buf) stb_avif_free_internal(A_buf);
-        if (B_buf) stb_avif_free_internal(B_buf);
-        return;
-    }
 
     for (i = 0; i < 5; i++) {
         sumsq_rows[i] = sumsq_buf + i * BUF;
@@ -12732,12 +12986,12 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
      * At the frame top (uy0==0) there is nothing above: replicate the
      * first SRC row instead (dav1d !HAVE_TOP). */
     if (uy0 == 0) {
-        const unsigned short *r0 = src + uy0 * src_stride + ux0;
+        const unsigned short *r0 = src + ux0;
         stbv_av1_sgr_box5_row_h(sumsq_rows[0], sum_rows[0], r0, ew, ux0);
         stbv_av1_sgr_box5_row_h(sumsq_rows[1], sum_rows[1], r0, ew, ux0);
     } else {
-        stbv_av1_sgr_box5_row_h(sumsq_rows[0], sum_rows[0], lpf, ew, ux0);
-        stbv_av1_sgr_box5_row_h(sumsq_rows[1], sum_rows[1], lpf + lpf_stride, ew, ux0);
+        stbv_av1_sgr_box5_row_h(sumsq_rows[0], sum_rows[0], lpf_top, ew, ux0);
+        stbv_av1_sgr_box5_row_h(sumsq_rows[1], sum_rows[1], lpf_top + lpf_stride, ew, ux0);
     }
     sumsq_ptrs[0] = sumsq_rows[0];
     sumsq_ptrs[1] = sumsq_rows[0];
@@ -12756,7 +13010,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
 
     /* Phase 1: write 2 src rows (ptrs[3] and ptrs[4]), compute box5_vert, rotate. */
     clamped_row = src_y < frame_h ? src_y : frame_h - 1;
-    r = src + clamped_row * src_stride + ux0;
+    r = src + (clamped_row - uy0) * src_stride + ux0;
     stbv_av1_sgr_box5_row_h(sumsq_rows[2], sum_rows[2], r, ew, ux0);
     src_y++;
 
@@ -12771,7 +13025,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
         stbv_av1_rotate2(B_ptrs);
         /* Output 1 row */
         {
-            const unsigned short *dst_row = src + out_y * src_stride + ux0;
+            const unsigned short *dst_row = src + (out_y - uy0) * src_stride + ux0;
             stbv_av1_sgr_finish_filter_row2(out_tmp + (out_y - uy0) * 384,
                                              dst_row, src_stride,
                                              (const int *const *)A_ptrs,
@@ -12782,7 +13036,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
     }
 
     clamped_row = src_y < frame_h ? src_y : frame_h - 1;
-    r = src + clamped_row * src_stride + ux0;
+    r = src + (clamped_row - uy0) * src_stride + ux0;
     stbv_av1_sgr_box5_row_h(sumsq_rows[3], sum_rows[3], r, ew, ux0);
     src_y++;
 
@@ -12802,7 +13056,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
     /* Phase 2: main loop - write 2 rows, box5_vert, sgr_finish2 (2 output rows). */
     do {
         clamped_row = src_y < frame_h ? src_y : frame_h - 1;
-        r = src + clamped_row * src_stride + ux0;
+        r = src + (clamped_row - uy0) * src_stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq_ptrs[3], sum_ptrs[3], r, ew, ux0);
         src_y++;
 
@@ -12812,7 +13066,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
             stbv_av1_sgr_box5_row_v((const int *const *)sumsq_ptrs, (const int *const *)sum_ptrs, A_ptrs[1], B_ptrs[1], uw);
             stbv_av1_sgr_calc_ab(A_ptrs[1], B_ptrs[1], uw, s0, 25, 164);
             {
-                const unsigned short *dst_row = src + out_y * src_stride + ux0;
+                const unsigned short *dst_row = src + (out_y - uy0) * src_stride + ux0;
                 stbv_av1_sgr_finish_filter_row2(out_tmp + (out_y - uy0) * 384,
                                                  dst_row, src_stride,
                                                  (const int *const *)A_ptrs,
@@ -12826,7 +13080,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
             /* Output last row */
             out_y++;
             {
-                const unsigned short *dst_row = src + out_y * src_stride + ux0;
+                const unsigned short *dst_row = src + (out_y - uy0) * src_stride + ux0;
                 stbv_av1_sgr_finish_filter_row2(out_tmp + (out_y - uy0) * 384,
                                                  dst_row, src_stride,
                                                  (const int *const *)A_ptrs,
@@ -12839,7 +13093,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
         }
 
         clamped_row = src_y < frame_h ? src_y : frame_h - 1;
-        r = src + clamped_row * src_stride + ux0;
+        r = src + (clamped_row - uy0) * src_stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq_ptrs[4], sum_ptrs[4], r, ew, ux0);
         src_y++;
 
@@ -12847,7 +13101,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
         stbv_av1_sgr_calc_ab(A_ptrs[1], B_ptrs[1], uw, s0, 25, 164);
         /* Output 2 rows */
         {
-            const unsigned short *dst_row = src + out_y * src_stride + ux0;
+            const unsigned short *dst_row = src + (out_y - uy0) * src_stride + ux0;
             stbv_av1_sgr_finish_filter_row2(out_tmp + (out_y - uy0) * 384,
                                              dst_row, src_stride,
                                              (const int *const *)A_ptrs,
@@ -12874,8 +13128,8 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
         sum_ptrs[3] = sum_ptrs[2];
         sum_ptrs[4] = sum_ptrs[2];
     } else {
-        const unsigned short *r3 = lpf + (uh + 2) * lpf_stride;
-        const unsigned short *r4 = lpf + (uh + 3) * lpf_stride;
+        const unsigned short *r3 = lpf_bottom;
+        const unsigned short *r4 = lpf_bottom + lpf_stride;
         stbv_av1_sgr_box5_row_h(sumsq_ptrs[3], sum_ptrs[3], r3, ew, ux0);
         stbv_av1_sgr_box5_row_h(sumsq_ptrs[4], sum_ptrs[4], r4, ew, ux0);
     }
@@ -12884,7 +13138,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
         stbv_av1_sgr_calc_ab(A_ptrs[1], B_ptrs[1], uw, s0, 25, 164);
         /* Output 2 rows */
         {
-            const unsigned short *dst_row = src + out_y * src_stride + ux0;
+            const unsigned short *dst_row = src + (out_y - uy0) * src_stride + ux0;
             stbv_av1_sgr_finish_filter_row2(out_tmp + (out_y - uy0) * 384,
                                              dst_row, src_stride,
                                              (const int *const *)A_ptrs,
@@ -12894,10 +13148,7 @@ static void stbv_av1_sgr_compute_5x5(signed short *out_tmp,
     }
 
 done:
-    stb_avif_free_internal(sumsq_buf);
-    stb_avif_free_internal(sum_buf);
-    stb_avif_free_internal(A_buf);
-    stb_avif_free_internal(B_buf);
+    ;
 }
 
 /* Standalone 5x5 SGR: compute + apply weight to dst */
@@ -12906,21 +13157,20 @@ static void stbv_av1_sgr_5x5(unsigned short *dst, int stride,
                               int frame_w, int frame_h,
                               int ux0, int uy0, int uw, int uh,
                               int s0, int w0,
-                              const unsigned short *lpf, int lpf_stride,
-                              int bit_depth)
+                              const unsigned short *lpf_top,
+                              const unsigned short *lpf_bottom, int lpf_stride,
+                              int bit_depth, stbv_av1_sgr_scratch *scr)
 {
     int y;
-    signed short *out_tmp;
+    signed short *out_tmp = scr->tmp[0];
     int maxv = (1 << bit_depth) - 1;
     if (uw <= 0 || uh <= 0) return;
-    out_tmp = (signed short *)stb_avif_calloc((size_t)uh * 384, sizeof(signed short));
-    if (!out_tmp) return;
     stbv_av1_sgr_compute_5x5(out_tmp, srcbase, stride, frame_w, frame_h,
-                              ux0, uy0, uw, uh, s0, lpf, lpf_stride);
+                              ux0, uy0, uw, uh, s0,
+                              lpf_top, lpf_bottom, lpf_stride, scr);
     for (y = 0; y < uh; y++)
         stbv_av1_sgr_weighted_row1(dst + (uy0 + y) * stride + ux0,
                                    out_tmp + y * 384, uw, w0, maxv);
-    stb_avif_free_internal(out_tmp);
 }
 
 /* ---- SGR mix (5x5 + 3x3) filter ---- */
@@ -12931,10 +13181,11 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
                               int frame_w, int frame_h,
                               int ux0, int uy0, int uw, int uh,
                               int s0, int s1, int w0, int w1,
-                              const unsigned short *lpf, int lpf_stride,
-                              int bit_depth)
+                              const unsigned short *lpf_top,
+                              const unsigned short *lpf_bottom, int lpf_stride,
+                              int bit_depth, stbv_av1_sgr_scratch *scr)
 {
-    int BUF = 384 + 16;
+    int BUF = STBV_AV1_SGR_BUF;
     int ew = uw + 4;
     int h, src_y, i;
     int maxv = (1 << bit_depth) - 1;
@@ -12963,33 +13214,17 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
     h = uh;
     src_y = uy0;
 
-    /* Allocate all buffers */
-    sumsq5_buf = (int*)stb_avif_calloc((size_t)BUF * 5, sizeof(int));
-    sum5_buf   = (int*)stb_avif_calloc((size_t)BUF * 5, sizeof(int));
-    A5_buf     = (int*)stb_avif_calloc((size_t)BUF * 2, sizeof(int));
-    B5_buf     = (int*)stb_avif_calloc((size_t)BUF * 2, sizeof(int));
-    sumsq3_buf = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    sum3_buf   = (int*)stb_avif_calloc((size_t)BUF * 3, sizeof(int));
-    A3_buf     = (int*)stb_avif_calloc((size_t)BUF * 4, sizeof(int));
-    B3_buf     = (int*)stb_avif_calloc((size_t)BUF * 4, sizeof(int));
-    tmp5 = (signed short *)stb_avif_calloc((size_t)uh * 384, sizeof(signed short));
-    tmp3 = (signed short *)stb_avif_calloc((size_t)uh * 384, sizeof(signed short));
-
-    if (!sumsq5_buf || !sum5_buf || !A5_buf || !B5_buf ||
-        !sumsq3_buf || !sum3_buf || !A3_buf || !B3_buf ||
-        !tmp5 || !tmp3) {
-        if (sumsq5_buf) stb_avif_free_internal(sumsq5_buf);
-        if (sum5_buf) stb_avif_free_internal(sum5_buf);
-        if (A5_buf) stb_avif_free_internal(A5_buf);
-        if (B5_buf) stb_avif_free_internal(B5_buf);
-        if (sumsq3_buf) stb_avif_free_internal(sumsq3_buf);
-        if (sum3_buf) stb_avif_free_internal(sum3_buf);
-        if (A3_buf) stb_avif_free_internal(A3_buf);
-        if (B3_buf) stb_avif_free_internal(B3_buf);
-        if (tmp5) stb_avif_free_internal(tmp5);
-        if (tmp3) stb_avif_free_internal(tmp3);
-        return;
-    }
+    /* Reuse per-frame scratch buffers. */
+    sumsq5_buf = scr->sumsq;
+    sum5_buf   = scr->sum;
+    A5_buf     = scr->A;
+    B5_buf     = scr->B;
+    sumsq3_buf = scr->sumsq + 5 * BUF;
+    sum3_buf   = scr->sum   + 5 * BUF;
+    A3_buf     = scr->A     + 2 * BUF;
+    B3_buf     = scr->B     + 2 * BUF;
+    tmp5 = scr->tmp[0];
+    tmp3 = scr->tmp[1];
 
     /* Initialize row pointer arrays */
     for (i = 0; i < 5; i++) {
@@ -13034,14 +13269,14 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
      * replicate the first SRC row instead (dav1d !HAVE_TOP aliases all
      * ring entries at rows[0]). */
     if (uy0 == 0) {
-        const unsigned short *r0 = srcbase + uy0 * stride + ux0;
+        const unsigned short *r0 = srcbase + ux0;
         stbv_av1_sgr_box5_row_h(sumsq5_rows[0], sum5_rows[0], r0, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_rows[0], sum3_rows[0], r0, ew, ux0);
         stbv_av1_sgr_box5_row_h(sumsq5_rows[1], sum5_rows[1], r0, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_rows[1], sum3_rows[1], r0, ew, ux0);
     } else {
-        const unsigned short *lpf_r0 = lpf;
-        const unsigned short *lpf_r1 = lpf + lpf_stride;
+        const unsigned short *lpf_r0 = lpf_top;
+        const unsigned short *lpf_r1 = lpf_top + lpf_stride;
         stbv_av1_sgr_box5_row_h(sumsq5_rows[0], sum5_rows[0], lpf_r0, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_rows[0], sum3_rows[0], lpf_r0, ew, ux0);
         stbv_av1_sgr_box5_row_h(sumsq5_rows[1], sum5_rows[1], lpf_r1, ew, ux0);
@@ -13050,7 +13285,7 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
 
     /* First source row (uy0) */
     {
-        const unsigned short *r = srcbase + src_y * stride + ux0;
+        const unsigned short *r = srcbase + (src_y - uy0) * stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq5_rows[2], sum5_rows[2], r, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_rows[2], sum3_rows[2], r, ew, ux0);
     }
@@ -13074,7 +13309,7 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
      * would clobber live ring content. The 5x5 ring is still identity
      * here, so physical rows[3] is correct for it. */
     {
-        const unsigned short *r = srcbase + src_y * stride + ux0;
+        const unsigned short *r = srcbase + (src_y - uy0) * stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq5_rows[3], sum5_rows[3], r, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_ptrs[2], sum3_ptrs[2], r, ew, ux0);
     }
@@ -13111,7 +13346,7 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
         int out_y;
 
         /* Write new source row to 3x3 ptrs[2] and 5x5 ptrs[3] */
-        r = srcbase + src_y * stride + ux0;
+        r = srcbase + (src_y - uy0) * stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq5_ptrs[3], sum5_ptrs[3], r, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_ptrs[2], sum3_ptrs[2], r, ew, ux0);
         src_y++;
@@ -13129,7 +13364,7 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
         if (--h <= 0) goto odd;
 
         /* Write second source row to 3x3 ptrs[2] and 5x5 ptrs[4] */
-        r = srcbase + src_y * stride + ux0;
+        r = srcbase + (src_y - uy0) * stride + ux0;
         stbv_av1_sgr_box5_row_h(sumsq5_ptrs[4], sum5_ptrs[4], r, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_ptrs[2], sum3_ptrs[2], r, ew, ux0);
         src_y++;
@@ -13208,8 +13443,8 @@ static void stbv_av1_sgr_mix(unsigned short *dst, int stride,
          * rows below are the replicated last SRC row. Nothing more to
          * read here; fall through to the shared output_2 tail. */
     } else {
-        const unsigned short *r3 = lpf + (uh + 2) * lpf_stride;
-        const unsigned short *r4 = lpf + (uh + 3) * lpf_stride;
+        const unsigned short *r3 = lpf_bottom;
+        const unsigned short *r4 = lpf_bottom + lpf_stride;
         stbv_av1_sgr_box5_row_h(sumsq5_ptrs[3], sum5_ptrs[3], r3, ew, ux0);
         stbv_av1_sgr_box3_row_h(sumsq3_ptrs[2], sum3_ptrs[2], r3, ew, ux0);
         stbv_av1_sgr_box3_row_v((const int *const *)sumsq3_ptrs,
@@ -13412,16 +13647,7 @@ output_1:
     }
 
 done:
-    stb_avif_free_internal(sumsq5_buf);
-    stb_avif_free_internal(sum5_buf);
-    stb_avif_free_internal(A5_buf);
-    stb_avif_free_internal(B5_buf);
-    stb_avif_free_internal(sumsq3_buf);
-    stb_avif_free_internal(sum3_buf);
-    stb_avif_free_internal(A3_buf);
-    stb_avif_free_internal(B3_buf);
-    stb_avif_free_internal(tmp5);
-    stb_avif_free_internal(tmp3);
+    ;
 }
 
 /* ---- Frame-level LR application ---- */
@@ -13444,7 +13670,13 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
     unsigned short *lpf_planes[3];
     unsigned char lpf_owned[3] = {0, 0, 0};
     int lpf_strides[3];
+    stbv_av1_sgr_scratch *sgr_scratch;
+    unsigned short *stripe_src;
+    int max_stride;
     if (!m) return;
+    sgr_scratch = (stbv_av1_sgr_scratch *)
+        stb_avif_calloc(1, sizeof(stbv_av1_sgr_scratch));
+    if (!sgr_scratch) return;
 
     for (p = 0; p < 3; p++) {
         int chroma = p > 0;
@@ -13454,7 +13686,6 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
         int h = (frame_h + ss_v) >> ss_v;
         int stride = chroma ? (p == 1 ? stride_u : stride_v) : stride_y;
         unsigned short *plane = chroma ? (p == 1 ? plane_u : plane_v) : plane_y;
-        int y;
 
         lpf_planes[p] = NULL;
         lpf_strides[p] = stride;
@@ -13477,20 +13708,56 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
             if (!any_non_none) continue;
         }
 
-        /* Fallback: allocate from current (possibly CDEF'd) frame data */
+        /* Fallback: allocate compact stripe-context rows from current
+         * (possibly CDEF'd) frame data. Layout: 4 rows per stripe
+         * (top0, top1, bottom0, bottom1), each with plane stride. */
         {
             unsigned short *lpf;
-            lpf = (unsigned short *)stb_avif_calloc((size_t)stride * (h + 4), sizeof(unsigned short));
+            int first_end = 56 >> ss_v;
+            int ns = 0;
+            int ys, first;
+            if (first_end > h) first_end = h;
+            for (ys = 0, first = 1; ys < h; ) {
+                int ye = first ? first_end : ys + (64 >> ss_v);
+                if (ye > h) ye = h;
+                ns++; ys = ye; first = 0;
+            }
+            lpf = (unsigned short *)stb_avif_calloc((size_t)ns * 4 * stride, sizeof(unsigned short));
             if (!lpf) continue;
-            for (y = 0; y < 2; y++)
-                memcpy(lpf + y * stride, plane, w * sizeof(unsigned short));
-            for (y = 0; y < h; y++)
-                memcpy(lpf + (y + 2) * stride, plane + y * stride, w * sizeof(unsigned short));
-            for (y = h + 2; y < h + 4; y++)
-                memcpy(lpf + y * stride, plane + (h - 1) * stride, w * sizeof(unsigned short));
+            {
+                int si;
+                for (ys = 0, first = 1, si = 0; ys < h; si++) {
+                    int ye = first ? first_end : ys + (64 >> ss_v);
+                    int t0, t1, b0, b1;
+                    unsigned short *dstbase;
+                    if (ye > h) ye = h;
+                    t0 = ys >= 2 ? ys - 2 : 0;
+                    t1 = ys >= 1 ? ys - 1 : 0;
+                    b0 = ye < h ? ye : h - 1;
+                    b1 = ye + 1 < h ? ye + 1 : h - 1;
+                    dstbase = lpf + (size_t)si * 4 * stride;
+                memcpy(dstbase + 0 * stride, plane + (size_t)t0 * stride, w * sizeof(unsigned short));
+                memcpy(dstbase + 1 * stride, plane + (size_t)t1 * stride, w * sizeof(unsigned short));
+                memcpy(dstbase + 2 * stride, plane + (size_t)b0 * stride, w * sizeof(unsigned short));
+                    memcpy(dstbase + 3 * stride, plane + (size_t)b1 * stride, w * sizeof(unsigned short));
+                    ys = ye; first = 0;
+                }
+            }
             lpf_planes[p] = lpf;
             lpf_owned[p] = 1;
         }
+    }
+
+    max_stride = stride_y;
+    if (stride_u > max_stride) max_stride = stride_u;
+    if (stride_v > max_stride) max_stride = stride_v;
+    stripe_src = (unsigned short *)stb_avif_calloc(
+        (size_t)max_stride * 64, sizeof(unsigned short));
+    if (!stripe_src) {
+        for (p = 0; p < 3; p++)
+            if (lpf_owned[p] && lpf_planes[p]) stb_avif_free_internal(lpf_planes[p]);
+        stb_avif_free_internal(sgr_scratch);
+        return;
     }
 
     for (p = 0; p < 3; p++) {
@@ -13501,28 +13768,15 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
         int h = (frame_h + ss_v) >> ss_v;
         int stride = chroma ? (p == 1 ? stride_u : stride_v) : stride_y;
         unsigned short *plane = chroma ? (p == 1 ? plane_u : plane_v) : plane_y;
-        unsigned short *lpf = lpf_planes[p] + 2 * stride; /* data starts at row 2 */
+        unsigned short *lpf_base = lpf_planes[p];
         int usz = m->unit_size_log2[chroma ? 1 : 0];
         int unit_sz = 1 << usz;
         int half_unit = unit_sz >> 1;
         int gw = m->grid_stride[p];
         int gr = m->grid_rows[p];
         int gx;
-        /* Pristine source snapshot (pre-LR data). Every filter read
-         * (current/future rows, left/right neighbors) must see pre-filter
-         * values like dav1d's backups; in-place reads would see already
-         * filtered left neighbors. Writes still go to plane. */
-        unsigned short *src_copy;
-        int copy_y;
 
-        if (!lpf) continue;
-
-        src_copy = (unsigned short *)stb_avif_calloc((size_t)stride * h,
-                                                     sizeof(unsigned short));
-        if (!src_copy) continue;
-        for (copy_y = 0; copy_y < h; copy_y++)
-            memcpy(src_copy + copy_y * stride, plane + copy_y * stride,
-                   (size_t)w * sizeof(unsigned short));
+        if (!lpf_base) continue;
 
         /* Filter pass on dav1d's sbrow-stripe grid (lr_sbrow): stripes
          * [0,56), [56,120), ... in plane pixels (shifted by ss_v for
@@ -13530,18 +13784,31 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
          * unit row (stripe_top+8, backed up when the trailing strip is
          * narrower than half a unit); a trailing partial column narrower
          * than half a unit is merged into its predecessor ("round half
-         * up").  Segments are independent (all reads pristine via
-         * src_copy/lpf), dispatching Wiener/SGR/NONE per segment. */
+         * up").  Segments are independent: each stripe's pristine source
+         * rows are snapshotted into stripe_src before filtering it, and
+         * lpf supplies the deblocked context rows. */
         {
-            int ys, first;
+            int ys, first, si;
             int first_end = (56 >> ss_v);
             if (first_end > h) first_end = h;
-            for (ys = 0, first = 1; ys < h; ) {
+            for (ys = 0, first = 1, si = 0; ys < h; si++) {
                 int ye = first ? first_end : ys + (64 >> ss_v);
                 int prow = ys + (first ? 0 : (8 >> ss_v));
                 int pa = prow & ~(unit_sz - 1);
                 int gypar;
+                const unsigned short *lpf_top_stripe;
+                const unsigned short *lpf_bot_stripe;
                 if (ye > h) ye = h;
+                lpf_top_stripe = lpf_base + (size_t)si * 4 * stride;
+                lpf_bot_stripe = lpf_top_stripe + 2 * stride;
+                {
+                    int copy_y;
+                    int sh_copy = ye - ys;
+                    for (copy_y = 0; copy_y < sh_copy; copy_y++)
+                        memcpy(stripe_src + (size_t)copy_y * stride,
+                               plane + (size_t)(ys + copy_y) * stride,
+                               (size_t)w * sizeof(unsigned short));
+                }
                 if (pa && pa + half_unit > h) pa -= unit_sz;
                 gypar = pa >> usz;
                 if (gypar < 0) gypar = 0;
@@ -13554,7 +13821,8 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
                     int hb = (ye < h);
 
                     int hr;
-                    const unsigned short *stripe_lpf;
+                    const unsigned short *lpf_top_u;
+                    const unsigned short *lpf_bot_u;
                     if (u->type != STBV_AV1_RESTORATION_WIENER &&
                         u->type < STBV_AV1_RESTORATION_SGRPROJ) continue;
                     if (ux0 > 0 && uw < half_unit) continue;
@@ -13562,55 +13830,51 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
                         uw = w - ux0;
                     if (uw <= 0) continue;
                     hr = (ux0 + uw < w);
-                    if (ht)
-                        stripe_lpf = lpf + ys * stride + ux0;
-                    else
-                        stripe_lpf = lpf + ux0;
+                    lpf_top_u = lpf_top_stripe + ux0;
+                    lpf_bot_u = lpf_bot_stripe + ux0;
                     if (u->type == STBV_AV1_RESTORATION_WIENER) {
-                        stbv_av1_wiener_plane(plane, stride, src_copy,
+                        stbv_av1_wiener_plane(plane, stride, stripe_src,
                                               w, h,
                                               ux0, ys, uw, ye - ys,
                                               u->filter_v, u->filter_h,
-                                              bit_depth, stripe_lpf, stride,
+                                              bit_depth,
+                                              lpf_top_u, lpf_bot_u, stride,
                                               ht, hb, hr);
                     } else {
                         int s0 = stbv_av1_sgr_tab[u->sgr_idx][0];
                         int s1 = stbv_av1_sgr_tab[u->sgr_idx][1];
                         int w0 = u->sgr_weights[0];
                         int w1_adj = 128 - (u->sgr_weights[0] + u->sgr_weights[1]);
-                        /* Pre-position lpf pointer at row ys-2, column ux0.
-                         * Each function reads lpf[0]/lpf[lpf_stride] for the
-                         * top context rows and lpf[(uh+2/3)*lpf_stride] below.
-                         * The uh/uy0 frame-edge rules inside (uy0==0 top,
-                         * uy0+uh>=frame_h bottom) now operate per stripe,
-                         * matching dav1d's per-sbrow LR_HAVE_TOP/BOTTOM. */
-                        const unsigned short *sgr_lpf = lpf + (ys - 2) * stride + ux0;
                         int sh = ye - ys;
                         if (s0 && s1)
-                            stbv_av1_sgr_mix(plane, stride, src_copy, w, h,
+                            stbv_av1_sgr_mix(plane, stride, stripe_src, w, h,
                                              ux0, ys, uw, sh,
-                                             s0, s1, w0, w1_adj, sgr_lpf, stride,
-                                             bit_depth);
+                                             s0, s1, w0, w1_adj,
+                                             lpf_top_u, lpf_bot_u, stride,
+                                             bit_depth, sgr_scratch);
                         else if (s0)
-                            stbv_av1_sgr_5x5(plane, stride, src_copy, w, h,
-                                             ux0, ys, uw, sh, s0, w0, sgr_lpf, stride,
-                                             bit_depth);
+                            stbv_av1_sgr_5x5(plane, stride, stripe_src, w, h,
+                                             ux0, ys, uw, sh, s0, w0,
+                                             lpf_top_u, lpf_bot_u, stride,
+                                             bit_depth, sgr_scratch);
                         else if (s1)
-                            stbv_av1_sgr_3x3(plane, stride, src_copy, w, h,
-                                             ux0, ys, uw, sh, s1, w1_adj, sgr_lpf, stride,
-                                             bit_depth);
+                            stbv_av1_sgr_3x3(plane, stride, stripe_src, w, h,
+                                             ux0, ys, uw, sh, s1, w1_adj,
+                                             lpf_top_u, lpf_bot_u, stride,
+                                             bit_depth, sgr_scratch);
                     }
                 }
                 ys = ye; first = 0;
             }
         }
-        stb_avif_free_internal(src_copy);
     }
 
     /* Free only internally-allocated lpf copies (not caller-provided ones) */
     for (p = 0; p < 3; p++) {
         if (lpf_owned[p] && lpf_planes[p]) stb_avif_free_internal(lpf_planes[p]);
     }
+    stb_avif_free_internal(stripe_src);
+    stb_avif_free_internal(sgr_scratch);
 }
 
 #endif /* STB_AV1_LR_H */
@@ -22457,12 +22721,20 @@ static void stb_avif_recon_predict_block(struct stb_avif_scalar_recon *rc,
                                               mode, &angle,
                                               bw4c, bh4c,
                                                rc->intra_edge_filter, edge, bd);
-        stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
-                             angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
-                             filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
-        for (i = 0; i < ch; i++)
-            memcpy(rc->plane_y + (y + i) * rc->stride_y + x,
-                   rc->pred + i * w, (size_t)(cw * sizeof(stbv_u16)));
+        if (cw == w && ch == h) {
+            stbv_av1_ipred_run_16(impl,
+                                  rc->plane_y + (size_t)y * rc->stride_y + x,
+                                  rc->stride_y, edge, w, h,
+                                  angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
+                                  filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
+        } else {
+            stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
+                                  angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
+                                  filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
+            for (i = 0; i < ch; i++)
+                memcpy(rc->plane_y + (y + i) * rc->stride_y + x,
+                       rc->pred + i * w, (size_t)(cw * sizeof(stbv_u16)));
+        }
     }
 
     /* Chroma prediction (chroma coords are the luma ones shifted) */
@@ -22521,12 +22793,20 @@ static void stb_avif_recon_predict_block(struct stb_avif_scalar_recon *rc,
                                                    cbw4, cbh4,
                                                    rc->intra_edge_filter,
                                                    edge, rc->bit_depth);
-            stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
-                                   cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
-                                   0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
-            for (i = 0; i < ch_p; i++) {
-                memcpy(cur_plane + (y + i) * cur_stride + x,
-                       rc->pred + i * w, (size_t)(cw_p * sizeof(stbv_u16)));
+            if (cw_p == w && ch_p == h) {
+                stbv_av1_ipred_run_16(cimpl,
+                                      cur_plane + (size_t)y * cur_stride + x,
+                                      cur_stride, edge, w, h,
+                                      cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
+                                      0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+            } else {
+                stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
+                                       cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
+                                       0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+                for (i = 0; i < ch_p; i++) {
+                    memcpy(cur_plane + (y + i) * cur_stride + x,
+                           rc->pred + i * w, (size_t)(cw_p * sizeof(stbv_u16)));
+                }
             }
         }
     }
@@ -22887,6 +23167,11 @@ static void stb_avif_recon_add_res(struct stb_avif_scalar_recon *rc,
     cw = (stride - px); if (cw > w) cw = w;
     ch = ph - py; if (ch > h) ch = h;
     if (cw <= 0 || ch <= 0) return;
+    if (cw == w && ch == h) {
+        stbv_av1_inv_txfm_add16(plane + (size_t)py * stride + px, stride,
+                               cf, eob, tx, txtp, rc->bit_depth);
+        return;
+    }
     for (i = 0; i < ch; i++) {
         memcpy(rc->pred + i * w, plane + (py + i) * stride + px,
                (size_t)(cw * sizeof(stbv_u16)));
@@ -22932,20 +23217,6 @@ static void stb_avif_recon_luma_txb(void *ud, int x4, int y4, int tx, int txtp, 
      * plane by block_info, so skip intra prediction. */
     if (!rc->pal_y && !rc->is_ibc) {
         stb_avif_recon_predict_txb_luma(rc, x4, y4, tx);
-        {
-            int _w = stbv_av1_tx_dims[tx].w << 2;
-            int _h = stbv_av1_tx_dims[tx].h << 2;
-            int _cw = rc->stride_y - (x4 << 2);
-            int _ch = (rc->frame_h + 64) - (y4 << 2);
-            int _i;
-            if (_cw > _w) _cw = _w;
-            if (_ch > _h) _ch = _h;
-            if (_cw > 0 && _ch > 0) {
-                for (_i = 0; _i < _ch; _i++)
-                    memcpy(rc->plane_y + (size_t)((y4 << 2) + _i) * rc->stride_y + (x4 << 2),
-                           rc->pred + _i * _w, (size_t)(_cw * sizeof(stbv_u16)));
-            }
-        }
     }
     /* eob is dav1d-style 0-based LAST-coefficient index: 0 == DC-only
      * (coefficients present!), < 0 == none. */
@@ -23041,6 +23312,14 @@ static void stb_avif_recon_predict_txb_luma(struct stb_avif_scalar_recon *rc,
                                           stbv_av1_tx_dims[tx].w,
                                           stbv_av1_tx_dims[tx].h,
                                           rc->intra_edge_filter, edge, bd);
+    if (cw == w && ch == h) {
+        stbv_av1_ipred_run_16(impl,
+                              rc->plane_y + (size_t)(y4 << 2) * rc->stride_y + (x4 << 2),
+                              rc->stride_y, edge, w, h,
+                              angle | stb_avif_recon_edge_flags(rc, 1, rc->cur_bx4, rc->cur_by4),
+                              filt_idx, rc->frame_w - (x4 << 2), rc->frame_h - (y4 << 2), bd);
+        return;
+    }
     stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
                           angle | stb_avif_recon_edge_flags(rc, 1, rc->cur_bx4, rc->cur_by4),
                           filt_idx, rc->frame_w - (x4 << 2), rc->frame_h - (y4 << 2), bd);
@@ -23080,22 +23359,6 @@ static void stb_avif_recon_chroma_txb(void *ud, int pl, int x4, int y4, int tx, 
      * plane (copied by block_info), so skip intra prediction. */
     if (!rc->pal_uv && !rc->is_ibc) {
         stb_avif_recon_predict_txb_chroma(rc, pl, x4, y4, tx);
-        /* Copy prediction from rc->pred into the plane so add_res adds
-         * residual on top of the prediction, not stale plane data. */
-        {
-            int _w = stbv_av1_tx_dims[tx].w << 2;
-            int _h = stbv_av1_tx_dims[tx].h << 2;
-            int _cw = stride - (x4 << 2);
-            int _ch = (ph + 32) - (y4 << 2);
-            int _i;
-            if (_cw > _w) _cw = _w;
-            if (_ch > _h) _ch = _h;
-            if (_cw > 0 && _ch > 0) {
-                for (_i = 0; _i < _ch; _i++)
-                    memcpy(plane + (size_t)((y4 << 2) + _i) * stride + (x4 << 2),
-                           rc->pred + _i * _w, (size_t)(_cw * sizeof(stbv_u16)));
-            }
-        }
     }
     if (!rc->block_skip && eob >= 0)
         stb_avif_recon_add_res(rc, plane, stride,
@@ -23174,6 +23437,15 @@ static void stb_avif_recon_predict_txb_chroma(struct stb_avif_scalar_recon *rc,
                                            stbv_av1_tx_dims[tx].h,
                                            rc->intra_edge_filter,
                                            edge, rc->bit_depth);
+    if (rc->uv_mode != STBV_AV1_INTRA_CFL && cw == w && ch == h) {
+        stbv_av1_ipred_run_16(cimpl,
+                              plane + (size_t)(cy4 << 2) * stride + (cx4 << 2),
+                              stride, edge, w, h,
+                              cangle | stb_avif_recon_edge_flags(rc, 0, rc->cur_bx4 >> rc->ss_hor,
+                    rc->cur_by4 >> rc->ss_ver),
+                              0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+        return;
+    }
     stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
                           cangle | stb_avif_recon_edge_flags(rc, 0, rc->cur_bx4 >> rc->ss_hor,
                     rc->cur_by4 >> rc->ss_ver),
@@ -23941,9 +24213,10 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
     }
 #endif
 
-    /* Save deblocked (pre-CDEF) copies for LR context.
-     * dav1d's lr_lpf_line contains deblocked data, not CDEF'd data.
-     * We allocate padded copies here and pass them to stb_av1_lr_frame. */
+    /* Save the deblocked (pre-CDEF) rows LR needs as boundary context.
+     * Only the 2 rows above and 2 rows below each 64-row LR stripe are
+     * consumed by the filters; storing them compactly (4 rows per stripe)
+     * avoids snapshotting the entire planes before CDEF. */
     {
         unsigned short *lr_lpf[3] = { NULL, NULL, NULL };
         int need_lpf = 0;
@@ -23961,16 +24234,35 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
                 int ls = chroma ? (lp == 1 ? tc->stride_u : tc->stride_v) : tc->stride_y;
                 unsigned short *sp = chroma ? (lp == 1 ? pu16 : pv16) : py16;
                 unsigned short *lpf;
-                int yy;
+                int first_end, ns, ys, first, si;
                 if (!sp) continue;
-                lpf = (unsigned short *)stb_avif_calloc((size_t)ls * (lh + 4), sizeof(unsigned short));
+                first_end = 56 >> ss_v;
+                if (first_end > lh) first_end = lh;
+                ns = 0;
+                for (ys = 0, first = 1; ys < lh; ) {
+                    int ye = first ? first_end : ys + (64 >> ss_v);
+                    if (ye > lh) ye = lh;
+                    ns++; ys = ye; first = 0;
+                }
+                lpf = (unsigned short *)stb_avif_calloc(
+                    (size_t)ns * 4 * ls, sizeof(unsigned short));
                 if (!lpf) continue;
-                for (yy = 0; yy < 2; yy++)
-                    memcpy(lpf + yy * ls, sp, lw * sizeof(unsigned short));
-                for (yy = 0; yy < lh; yy++)
-                    memcpy(lpf + (yy + 2) * ls, sp + yy * ls, lw * sizeof(unsigned short));
-                for (yy = lh + 2; yy < lh + 4; yy++)
-                    memcpy(lpf + yy * ls, sp + (lh - 1) * ls, lw * sizeof(unsigned short));
+                for (ys = 0, first = 1, si = 0; ys < lh; si++) {
+                    int ye = first ? first_end : ys + (64 >> ss_v);
+                    int t0, t1, b0, b1;
+                    unsigned short *dstbase;
+                    if (ye > lh) ye = lh;
+                    t0 = ys >= 2 ? ys - 2 : 0;
+                    t1 = ys >= 1 ? ys - 1 : 0;
+                    b0 = ye < lh ? ye : lh - 1;
+                    b1 = ye + 1 < lh ? ye + 1 : lh - 1;
+                    dstbase = lpf + (size_t)si * 4 * ls;
+                    memcpy(dstbase + 0 * ls, sp + (size_t)t0 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 1 * ls, sp + (size_t)t1 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 2 * ls, sp + (size_t)b0 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 3 * ls, sp + (size_t)b1 * ls, (size_t)lw * sizeof(unsigned short));
+                    ys = ye; first = 0;
+                }
                 lr_lpf[lp] = lpf;
             }
         }
@@ -24028,31 +24320,61 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
         const int bd = 8 + stream->seq.hbd * 2;
         const int sh = bd - 8;
         int w, h, hh, y0, x0;
+        const stbv_u16 *sy;
+        const stbv_u16 *su;
+        const stbv_u16 *sv;
+        stbv_u8 *dy;
+        stbv_u8 *du;
+        stbv_u8 *dv;
         w = tc->frame_width;
         h = tc->frame_height;
-        for (y0 = 0; y0 < h; y0++)
-            for (x0 = 0; x0 < w; x0++) {
-                unsigned v = (unsigned)py16[y0 * tc->stride_y + x0];
-                v = v >> sh;
-                tc->plane_y[y0 * tc->stride_y + x0] =
-                    (stbv_u8)(v > 255u ? 255u : v);
+        if (sh == 0) {
+            for (y0 = 0; y0 < h; y0++) {
+                sy = py16 + (size_t)y0 * tc->stride_y;
+                dy = tc->plane_y + (size_t)y0 * tc->stride_y;
+                for (x0 = 0; x0 < w; x0++)
+                    dy[x0] = (stbv_u8)sy[x0];
             }
+        } else {
+            for (y0 = 0; y0 < h; y0++) {
+                sy = py16 + (size_t)y0 * tc->stride_y;
+                dy = tc->plane_y + (size_t)y0 * tc->stride_y;
+                for (x0 = 0; x0 < w; x0++) {
+                    unsigned v = (unsigned)sy[x0] >> sh;
+                    dy[x0] = (stbv_u8)(v > 255u ? 255u : v);
+                }
+            }
+        }
         if (pu16 && pv16 && tc->plane_u && tc->plane_v) {
             int ss_h = stream->seq.ss_hor ? 1 : 0;
             int ss_v = stream->seq.ss_ver ? 1 : 0;
             w = (tc->frame_width + ss_h) >> ss_h;
             h = (tc->frame_height + ss_v) >> ss_v;
-            for (hh = 0; hh < h; hh++)
-                for (x0 = 0; x0 < w; x0++) {
-                    unsigned vu = (unsigned)pu16[hh * tc->stride_u + x0];
-                    unsigned vv = (unsigned)pv16[hh * tc->stride_v + x0];
-                    vu = vu >> sh;
-                    vv = vv >> sh;
-                    tc->plane_u[hh * tc->stride_u + x0] =
-                        (stbv_u8)(vu > 255u ? 255u : vu);
-                    tc->plane_v[hh * tc->stride_v + x0] =
-                        (stbv_u8)(vv > 255u ? 255u : vv);
+            if (sh == 0) {
+                for (hh = 0; hh < h; hh++) {
+                    su = pu16 + (size_t)hh * tc->stride_u;
+                    sv = pv16 + (size_t)hh * tc->stride_v;
+                    du = tc->plane_u + (size_t)hh * tc->stride_u;
+                    dv = tc->plane_v + (size_t)hh * tc->stride_v;
+                    for (x0 = 0; x0 < w; x0++) {
+                        du[x0] = (stbv_u8)su[x0];
+                        dv[x0] = (stbv_u8)sv[x0];
+                    }
                 }
+            } else {
+                for (hh = 0; hh < h; hh++) {
+                    su = pu16 + (size_t)hh * tc->stride_u;
+                    sv = pv16 + (size_t)hh * tc->stride_v;
+                    du = tc->plane_u + (size_t)hh * tc->stride_u;
+                    dv = tc->plane_v + (size_t)hh * tc->stride_v;
+                    for (x0 = 0; x0 < w; x0++) {
+                        unsigned vu = (unsigned)su[x0] >> sh;
+                        unsigned vv = (unsigned)sv[x0] >> sh;
+                        du[x0] = (stbv_u8)(vu > 255u ? 255u : vu);
+                        dv[x0] = (stbv_u8)(vv > 255u ? 255u : vv);
+                    }
+                }
+            }
         }
     }
 oom16:
@@ -24105,6 +24427,236 @@ const char *stb_avif_failure_reason(void)
 void stb_avif_free(void *ptr)
 {
     free(ptr);
+}
+
+static void stb_avif_yuv_to_rgb(unsigned char *result,
+                                const unsigned char *plane_y, int stride_y,
+                                const unsigned char *plane_u, int stride_u,
+                                const unsigned char *plane_v, int stride_v,
+                                const unsigned char *alpha_plane, int alpha_stride,
+                                int width, int height, int output_channels,
+                                int monochrome, int sx, int sy,
+                                int color_range, int matrix_coefficients)
+{
+    /* Convert YUV to RGB */
+    if (monochrome && output_channels == 1) {
+        /* Direct copy of luma */
+        int row;
+        for (row = 0; row < height; row++) {
+            memcpy(result + (size_t)row * width,
+                   plane_y + (size_t)row * stride_y,
+                   (size_t)width);
+        }
+    } else if (monochrome || !plane_u || !plane_v ||
+               (output_channels != 3 && output_channels != 4)) {
+        /* Slow/general path for neutral chroma or non-RGB channel counts. */
+        int row, col;
+        int uv_h = (height + (1 << sy) - 1) >> sy;
+        int uv_w = (width + (1 << sx) - 1) >> sx;
+
+        for (row = 0; row < height; row++) {
+            for (col = 0; col < width; col++) {
+                int y_val, u_val, v_val;
+                int r, g, b;
+
+                y_val = (int)plane_y[row * stride_y + col];
+
+                if (monochrome || !plane_u || !plane_v) {
+                    /* neutral chroma for monochrome -> grey = luma */
+                    u_val = 128;
+                    v_val = 128;
+                } else if (sx > 0 || sy > 0) {
+                    int uv_r = row >> sy;
+                    int uv_c = col >> sx;
+                    if (uv_r >= uv_h) uv_r = uv_h - 1;
+                    if (uv_c >= uv_w) uv_c = uv_w - 1;
+                    if (uv_r < 0) uv_r = 0;
+                    if (uv_c < 0) uv_c = 0;
+                    u_val = (int)plane_u[uv_r * stride_u + uv_c];
+                    v_val = (int)plane_v[uv_r * stride_v + uv_c];
+                } else {
+                    u_val = (int)plane_u[row * stride_u + col];
+                    v_val = (int)plane_v[row * stride_v + col];
+                }
+
+                /* Range expansion for limited range (color_range=0) */
+                if (color_range == 0) {
+                    y_val = ((y_val - 16) * 255) / 219;
+                    if (y_val < 0) y_val = 0;
+                    if (y_val > 255) y_val = 255;
+                }
+                u_val -= 128;
+                v_val -= 128;
+
+                /* Color matrix based on sequence header matrix_coefficients */
+                {
+                    int mc = matrix_coefficients;
+                    if (mc == 0) {
+                        r = v_val + 128;
+                        g = y_val;
+                        b = u_val + 128;
+                    } else if (mc >= 8 && mc <= 10) {
+                        r = y_val + ((378 * v_val) >> 8);
+                        g = y_val - ((42 * u_val + 146 * v_val) >> 8);
+                        b = y_val + ((482 * u_val) >> 8);
+                    } else if (mc == 1 || mc == 2) {
+                        r = y_val + ((403 * v_val) >> 8);
+                        g = y_val - ((48 * u_val + 120 * v_val) >> 8);
+                        b = y_val + ((475 * u_val) >> 8);
+                    } else {
+                        r = y_val + ((359 * v_val) >> 8);
+                        g = y_val - ((88 * u_val + 183 * v_val) >> 8);
+                        b = y_val + ((454 * u_val) >> 8);
+                    }
+                }
+
+                if (r < 0) r = 0;
+                if (r > 255) r = 255;
+                if (g < 0) g = 0;
+                if (g > 255) g = 255;
+                if (b < 0) b = 0;
+                if (b > 255) b = 255;
+
+                result[(row * width + col) * output_channels + 0] = (unsigned char)r;
+                result[(row * width + col) * output_channels + 1] = (unsigned char)g;
+                result[(row * width + col) * output_channels + 2] = (unsigned char)b;
+
+                if (output_channels == 4) {
+                    if (alpha_plane)
+                        result[(row * width + col) * 4 + 3] =
+                            alpha_plane[(size_t)row * alpha_stride + col];
+                    else
+                        result[(row * width + col) * 4 + 3] = 255;
+                }
+            }
+        }
+    } else {
+        /* Fast RGB/RGBA path: hoist matrix, range, chroma and alpha
+         * decisions out of the per-pixel loop. */
+        int row, col, i;
+        int ymap[256];
+        int mc = matrix_coefficients;
+        int oc = output_channels;
+        int uv_h = (height + (1 << sy) - 1) >> sy;
+        if (color_range == 0) {
+            for (i = 0; i < 256; i++) {
+                int v = ((i - 16) * 255) / 219;
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                ymap[i] = v;
+            }
+        } else {
+            for (i = 0; i < 256; i++) ymap[i] = i;
+        }
+        for (row = 0; row < height; row++) {
+            const unsigned char *yrow = plane_y + (size_t)row * stride_y;
+            int uvr = row >> sy;
+            const unsigned char *urow;
+            const unsigned char *vrow;
+            const unsigned char *arow;
+            unsigned char *orow;
+            if (uvr >= uv_h) uvr = uv_h - 1;
+            urow = plane_u + (size_t)uvr * stride_u;
+            vrow = plane_v + (size_t)uvr * stride_v;
+            arow = alpha_plane ?
+                alpha_plane + (size_t)row * alpha_stride : NULL;
+            orow = result + (size_t)row * width * oc;
+            if (mc == 0) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int r = vrow[uc];
+                    int g = yv;
+                    int b = urow[uc];
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else if (mc >= 8 && mc <= 10) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((378 * v) >> 8);
+                    int g = yv - ((42 * u + 146 * v) >> 8);
+                    int b = yv + ((482 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else if (mc == 1 || mc == 2) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((403 * v) >> 8);
+                    int g = yv - ((48 * u + 120 * v) >> 8);
+                    int b = yv + ((475 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((359 * v) >> 8);
+                    int g = yv - ((88 * u + 183 * v) >> 8);
+                    int b = yv + ((454 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            }
+            if (oc == 4) {
+                unsigned char *ap = result + (size_t)row * width * oc + 3;
+                if (arow) {
+                    for (col = 0; col < width; col++) {
+                        *ap = arow[col];
+                        ap += 4;
+                    }
+                } else {
+                    for (col = 0; col < width; col++) {
+                        *ap = 255;
+                        ap += 4;
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 unsigned char *stb_avif_load_from_file(const char *filePath,
@@ -24844,112 +25396,14 @@ ivf_decoded:
     }
 
     /* Convert YUV to RGB */
-    if (sh.monochrome && output_channels == 1) {
-        /* Direct copy of luma */
-        int row, col;
-        for (row = 0; row < info.height; row++) {
-            for (col = 0; col < info.width; col++) {
-                result[row * info.width * output_channels + col] =
-                    info.plane_y[row * info.stride_y + col];
-            }
-        }
-    } else {
-        /* YUV (4:2:0 or 4:4:4) to RGBA conversion */
-        int row, col;
-        int uv_h = (info.height + (1 << sh.subsampling_y) - 1) >> sh.subsampling_y;
-        int uv_w = (info.width + (1 << sh.subsampling_x) - 1) >> sh.subsampling_x;
-
-        for (row = 0; row < info.height; row++) {
-            for (col = 0; col < info.width; col++) {
-                int y_val, u_val, v_val;
-                int r, g, b;
-
-                y_val = (int)info.plane_y[row * info.stride_y + col];
-
-                if (sh.monochrome || !info.plane_u || !info.plane_v) {
-                    /* neutral chroma for monochrome -> grey = luma */
-                    u_val = 128;
-                    v_val = 128;
-                } else if (sh.subsampling_x > 0 || sh.subsampling_y > 0) {
-                    /* any subsampling (4:2:0 AND 4:2:2) needs scaled
-                     * chroma coords; the old y-only test made 4:2:2
-                     * sample chroma at full rate -> half-width
-                     * stretched colour bands. */
-                    int uv_r = row >> sh.subsampling_y;
-                    int uv_c = col >> sh.subsampling_x;
-                    if (uv_r >= uv_h) uv_r = uv_h - 1;
-                    if (uv_c >= uv_w) uv_c = uv_w - 1;
-                    if (uv_r < 0) uv_r = 0;
-                    if (uv_c < 0) uv_c = 0;
-                    u_val = (int)info.plane_u[uv_r * info.stride_u + uv_c];
-                    v_val = (int)info.plane_v[uv_r * info.stride_v + uv_c];
-                } else {
-                    u_val = (int)info.plane_u[row * info.stride_u + col];
-                    v_val = (int)info.plane_v[row * info.stride_v + col];
-                }
-
-                /* NOTE: planes are already scaled to 8-bit in the
-                 * u16 -> u8 conversion above (lines ~3662-3745).
-                 * Do NOT apply a second bit-depth shift here. */
-
-                /* Range expansion for limited range (color_range=0) */
-                if (sh.color_range == 0) {
-                    y_val = ((y_val - 16) * 255) / 219;
-                    if (y_val < 0) y_val = 0;
-                    if (y_val > 255) y_val = 255;
-                }
-                u_val -= 128;
-                v_val -= 128;
-
-                /* Color matrix based on sequence header matrix_coefficients */
-                {
-                    int mc = sh.matrix_coefficients;
-                    if (mc == 0) {
-                        /* AV1/H.273 matrix 0 is GBR: Y=G, Cb=B, Cr=R.
-                         * u_val/v_val were centered above, so restore the
-                         * unsigned plane values here. */
-                        r = v_val + 128;
-                        g = y_val;
-                        b = u_val + 128;
-                    } else if (mc >= 8 && mc <= 10) {
-                        /* BT.2020: Kr=0.2627, Kb=0.0593 */
-                        r = y_val + ((378 * v_val) >> 8);
-                        g = y_val - ((42 * u_val + 146 * v_val) >> 8);
-                        b = y_val + ((482 * u_val) >> 8);
-                    } else if (mc == 1 || mc == 2) {
-                        /* BT.709: Kr=0.2126, Kb=0.0722 */
-                        r = y_val + ((403 * v_val) >> 8);
-                        g = y_val - ((48 * u_val + 120 * v_val) >> 8);
-                        b = y_val + ((475 * u_val) >> 8);
-                    } else {
-                        r = y_val + ((359 * v_val) >> 8);
-                        g = y_val - ((88 * u_val + 183 * v_val) >> 8);
-                        b = y_val + ((454 * u_val) >> 8);
-                    }
-                }
-
-                /* Clamp */
-                if (r < 0) r = 0;
-                if (r > 255) r = 255;
-                if (g < 0) g = 0;
-                if (g > 255) g = 255;
-                if (b < 0) b = 0;
-                if (b > 255) b = 255;
-
-                result[(row * info.width + col) * output_channels + 0] = (unsigned char)r;
-                result[(row * info.width + col) * output_channels + 1] = (unsigned char)g;
-                result[(row * info.width + col) * output_channels + 2] = (unsigned char)b;
-
-                if (output_channels == 4) {
-                    if (info.alpha_plane)
-                        result[(row * info.width + col) * 4 + 3] =
-                            info.alpha_plane[(size_t)row * info.alpha_stride + col];
-                    else
-                        result[(row * info.width + col) * 4 + 3] = 255;
-                }
-            }
-        }
-    }
+    stb_avif_yuv_to_rgb(result,
+                        info.plane_y, info.stride_y,
+                        info.plane_u, info.stride_u,
+                        info.plane_v, info.stride_v,
+                        info.alpha_plane, info.alpha_stride,
+                        info.width, info.height, output_channels,
+                        sh.monochrome, sh.subsampling_x, sh.subsampling_y,
+                        sh.color_range, sh.matrix_coefficients);
 
     stb_avif_g_last_alpha = info.alpha_plane;
     stb_avif_g_last_alpha_stride = info.alpha_plane ? info.alpha_stride : 0;

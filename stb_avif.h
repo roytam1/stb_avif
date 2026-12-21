@@ -2229,12 +2229,20 @@ static void stb_avif_recon_predict_block(struct stb_avif_scalar_recon *rc,
                                               mode, &angle,
                                               bw4c, bh4c,
                                                rc->intra_edge_filter, edge, bd);
-        stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
-                             angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
-                             filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
-        for (i = 0; i < ch; i++)
-            memcpy(rc->plane_y + (y + i) * rc->stride_y + x,
-                   rc->pred + i * w, (size_t)(cw * sizeof(stbv_u16)));
+        if (cw == w && ch == h) {
+            stbv_av1_ipred_run_16(impl,
+                                  rc->plane_y + (size_t)y * rc->stride_y + x,
+                                  rc->stride_y, edge, w, h,
+                                  angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
+                                  filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
+        } else {
+            stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
+                                  angle | stb_avif_recon_edge_flags(rc, 1, bx4, by4),
+                                  filt_idx, rc->frame_w - x, rc->frame_h - y, bd);
+            for (i = 0; i < ch; i++)
+                memcpy(rc->plane_y + (y + i) * rc->stride_y + x,
+                       rc->pred + i * w, (size_t)(cw * sizeof(stbv_u16)));
+        }
     }
 
     /* Chroma prediction (chroma coords are the luma ones shifted) */
@@ -2293,12 +2301,20 @@ static void stb_avif_recon_predict_block(struct stb_avif_scalar_recon *rc,
                                                    cbw4, cbh4,
                                                    rc->intra_edge_filter,
                                                    edge, rc->bit_depth);
-            stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
-                                   cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
-                                   0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
-            for (i = 0; i < ch_p; i++) {
-                memcpy(cur_plane + (y + i) * cur_stride + x,
-                       rc->pred + i * w, (size_t)(cw_p * sizeof(stbv_u16)));
+            if (cw_p == w && ch_p == h) {
+                stbv_av1_ipred_run_16(cimpl,
+                                      cur_plane + (size_t)y * cur_stride + x,
+                                      cur_stride, edge, w, h,
+                                      cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
+                                      0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+            } else {
+                stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
+                                       cangle | stb_avif_recon_edge_flags(rc, 0, bx4, by4),
+                                       0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+                for (i = 0; i < ch_p; i++) {
+                    memcpy(cur_plane + (y + i) * cur_stride + x,
+                           rc->pred + i * w, (size_t)(cw_p * sizeof(stbv_u16)));
+                }
             }
         }
     }
@@ -2659,6 +2675,11 @@ static void stb_avif_recon_add_res(struct stb_avif_scalar_recon *rc,
     cw = (stride - px); if (cw > w) cw = w;
     ch = ph - py; if (ch > h) ch = h;
     if (cw <= 0 || ch <= 0) return;
+    if (cw == w && ch == h) {
+        stbv_av1_inv_txfm_add16(plane + (size_t)py * stride + px, stride,
+                               cf, eob, tx, txtp, rc->bit_depth);
+        return;
+    }
     for (i = 0; i < ch; i++) {
         memcpy(rc->pred + i * w, plane + (py + i) * stride + px,
                (size_t)(cw * sizeof(stbv_u16)));
@@ -2704,20 +2725,6 @@ static void stb_avif_recon_luma_txb(void *ud, int x4, int y4, int tx, int txtp, 
      * plane by block_info, so skip intra prediction. */
     if (!rc->pal_y && !rc->is_ibc) {
         stb_avif_recon_predict_txb_luma(rc, x4, y4, tx);
-        {
-            int _w = stbv_av1_tx_dims[tx].w << 2;
-            int _h = stbv_av1_tx_dims[tx].h << 2;
-            int _cw = rc->stride_y - (x4 << 2);
-            int _ch = (rc->frame_h + 64) - (y4 << 2);
-            int _i;
-            if (_cw > _w) _cw = _w;
-            if (_ch > _h) _ch = _h;
-            if (_cw > 0 && _ch > 0) {
-                for (_i = 0; _i < _ch; _i++)
-                    memcpy(rc->plane_y + (size_t)((y4 << 2) + _i) * rc->stride_y + (x4 << 2),
-                           rc->pred + _i * _w, (size_t)(_cw * sizeof(stbv_u16)));
-            }
-        }
     }
     /* eob is dav1d-style 0-based LAST-coefficient index: 0 == DC-only
      * (coefficients present!), < 0 == none. */
@@ -2813,6 +2820,14 @@ static void stb_avif_recon_predict_txb_luma(struct stb_avif_scalar_recon *rc,
                                           stbv_av1_tx_dims[tx].w,
                                           stbv_av1_tx_dims[tx].h,
                                           rc->intra_edge_filter, edge, bd);
+    if (cw == w && ch == h) {
+        stbv_av1_ipred_run_16(impl,
+                              rc->plane_y + (size_t)(y4 << 2) * rc->stride_y + (x4 << 2),
+                              rc->stride_y, edge, w, h,
+                              angle | stb_avif_recon_edge_flags(rc, 1, rc->cur_bx4, rc->cur_by4),
+                              filt_idx, rc->frame_w - (x4 << 2), rc->frame_h - (y4 << 2), bd);
+        return;
+    }
     stbv_av1_ipred_run_16(impl, rc->pred, w, edge, w, h,
                           angle | stb_avif_recon_edge_flags(rc, 1, rc->cur_bx4, rc->cur_by4),
                           filt_idx, rc->frame_w - (x4 << 2), rc->frame_h - (y4 << 2), bd);
@@ -2852,22 +2867,6 @@ static void stb_avif_recon_chroma_txb(void *ud, int pl, int x4, int y4, int tx, 
      * plane (copied by block_info), so skip intra prediction. */
     if (!rc->pal_uv && !rc->is_ibc) {
         stb_avif_recon_predict_txb_chroma(rc, pl, x4, y4, tx);
-        /* Copy prediction from rc->pred into the plane so add_res adds
-         * residual on top of the prediction, not stale plane data. */
-        {
-            int _w = stbv_av1_tx_dims[tx].w << 2;
-            int _h = stbv_av1_tx_dims[tx].h << 2;
-            int _cw = stride - (x4 << 2);
-            int _ch = (ph + 32) - (y4 << 2);
-            int _i;
-            if (_cw > _w) _cw = _w;
-            if (_ch > _h) _ch = _h;
-            if (_cw > 0 && _ch > 0) {
-                for (_i = 0; _i < _ch; _i++)
-                    memcpy(plane + (size_t)((y4 << 2) + _i) * stride + (x4 << 2),
-                           rc->pred + _i * _w, (size_t)(_cw * sizeof(stbv_u16)));
-            }
-        }
     }
     if (!rc->block_skip && eob >= 0)
         stb_avif_recon_add_res(rc, plane, stride,
@@ -2946,6 +2945,15 @@ static void stb_avif_recon_predict_txb_chroma(struct stb_avif_scalar_recon *rc,
                                            stbv_av1_tx_dims[tx].h,
                                            rc->intra_edge_filter,
                                            edge, rc->bit_depth);
+    if (rc->uv_mode != STBV_AV1_INTRA_CFL && cw == w && ch == h) {
+        stbv_av1_ipred_run_16(cimpl,
+                              plane + (size_t)(cy4 << 2) * stride + (cx4 << 2),
+                              stride, edge, w, h,
+                              cangle | stb_avif_recon_edge_flags(rc, 0, rc->cur_bx4 >> rc->ss_hor,
+                    rc->cur_by4 >> rc->ss_ver),
+                              0, (cfw4 - cx4) << 2, (cfh4 - cy4) << 2, rc->bit_depth);
+        return;
+    }
     stbv_av1_ipred_run_16(cimpl, rc->pred, w, edge, w, h,
                           cangle | stb_avif_recon_edge_flags(rc, 0, rc->cur_bx4 >> rc->ss_hor,
                     rc->cur_by4 >> rc->ss_ver),
@@ -3713,9 +3721,10 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
     }
 #endif
 
-    /* Save deblocked (pre-CDEF) copies for LR context.
-     * dav1d's lr_lpf_line contains deblocked data, not CDEF'd data.
-     * We allocate padded copies here and pass them to stb_av1_lr_frame. */
+    /* Save the deblocked (pre-CDEF) rows LR needs as boundary context.
+     * Only the 2 rows above and 2 rows below each 64-row LR stripe are
+     * consumed by the filters; storing them compactly (4 rows per stripe)
+     * avoids snapshotting the entire planes before CDEF. */
     {
         unsigned short *lr_lpf[3] = { NULL, NULL, NULL };
         int need_lpf = 0;
@@ -3733,16 +3742,35 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
                 int ls = chroma ? (lp == 1 ? tc->stride_u : tc->stride_v) : tc->stride_y;
                 unsigned short *sp = chroma ? (lp == 1 ? pu16 : pv16) : py16;
                 unsigned short *lpf;
-                int yy;
+                int first_end, ns, ys, first, si;
                 if (!sp) continue;
-                lpf = (unsigned short *)stb_avif_calloc((size_t)ls * (lh + 4), sizeof(unsigned short));
+                first_end = 56 >> ss_v;
+                if (first_end > lh) first_end = lh;
+                ns = 0;
+                for (ys = 0, first = 1; ys < lh; ) {
+                    int ye = first ? first_end : ys + (64 >> ss_v);
+                    if (ye > lh) ye = lh;
+                    ns++; ys = ye; first = 0;
+                }
+                lpf = (unsigned short *)stb_avif_calloc(
+                    (size_t)ns * 4 * ls, sizeof(unsigned short));
                 if (!lpf) continue;
-                for (yy = 0; yy < 2; yy++)
-                    memcpy(lpf + yy * ls, sp, lw * sizeof(unsigned short));
-                for (yy = 0; yy < lh; yy++)
-                    memcpy(lpf + (yy + 2) * ls, sp + yy * ls, lw * sizeof(unsigned short));
-                for (yy = lh + 2; yy < lh + 4; yy++)
-                    memcpy(lpf + yy * ls, sp + (lh - 1) * ls, lw * sizeof(unsigned short));
+                for (ys = 0, first = 1, si = 0; ys < lh; si++) {
+                    int ye = first ? first_end : ys + (64 >> ss_v);
+                    int t0, t1, b0, b1;
+                    unsigned short *dstbase;
+                    if (ye > lh) ye = lh;
+                    t0 = ys >= 2 ? ys - 2 : 0;
+                    t1 = ys >= 1 ? ys - 1 : 0;
+                    b0 = ye < lh ? ye : lh - 1;
+                    b1 = ye + 1 < lh ? ye + 1 : lh - 1;
+                    dstbase = lpf + (size_t)si * 4 * ls;
+                    memcpy(dstbase + 0 * ls, sp + (size_t)t0 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 1 * ls, sp + (size_t)t1 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 2 * ls, sp + (size_t)b0 * ls, (size_t)lw * sizeof(unsigned short));
+                    memcpy(dstbase + 3 * ls, sp + (size_t)b1 * ls, (size_t)lw * sizeof(unsigned short));
+                    ys = ye; first = 0;
+                }
                 lr_lpf[lp] = lpf;
             }
         }
@@ -3800,31 +3828,61 @@ static int stb_avif_decode_frame_scalar(struct stb_av1_tile_context *tc, const u
         const int bd = 8 + stream->seq.hbd * 2;
         const int sh = bd - 8;
         int w, h, hh, y0, x0;
+        const stbv_u16 *sy;
+        const stbv_u16 *su;
+        const stbv_u16 *sv;
+        stbv_u8 *dy;
+        stbv_u8 *du;
+        stbv_u8 *dv;
         w = tc->frame_width;
         h = tc->frame_height;
-        for (y0 = 0; y0 < h; y0++)
-            for (x0 = 0; x0 < w; x0++) {
-                unsigned v = (unsigned)py16[y0 * tc->stride_y + x0];
-                v = v >> sh;
-                tc->plane_y[y0 * tc->stride_y + x0] =
-                    (stbv_u8)(v > 255u ? 255u : v);
+        if (sh == 0) {
+            for (y0 = 0; y0 < h; y0++) {
+                sy = py16 + (size_t)y0 * tc->stride_y;
+                dy = tc->plane_y + (size_t)y0 * tc->stride_y;
+                for (x0 = 0; x0 < w; x0++)
+                    dy[x0] = (stbv_u8)sy[x0];
             }
+        } else {
+            for (y0 = 0; y0 < h; y0++) {
+                sy = py16 + (size_t)y0 * tc->stride_y;
+                dy = tc->plane_y + (size_t)y0 * tc->stride_y;
+                for (x0 = 0; x0 < w; x0++) {
+                    unsigned v = (unsigned)sy[x0] >> sh;
+                    dy[x0] = (stbv_u8)(v > 255u ? 255u : v);
+                }
+            }
+        }
         if (pu16 && pv16 && tc->plane_u && tc->plane_v) {
             int ss_h = stream->seq.ss_hor ? 1 : 0;
             int ss_v = stream->seq.ss_ver ? 1 : 0;
             w = (tc->frame_width + ss_h) >> ss_h;
             h = (tc->frame_height + ss_v) >> ss_v;
-            for (hh = 0; hh < h; hh++)
-                for (x0 = 0; x0 < w; x0++) {
-                    unsigned vu = (unsigned)pu16[hh * tc->stride_u + x0];
-                    unsigned vv = (unsigned)pv16[hh * tc->stride_v + x0];
-                    vu = vu >> sh;
-                    vv = vv >> sh;
-                    tc->plane_u[hh * tc->stride_u + x0] =
-                        (stbv_u8)(vu > 255u ? 255u : vu);
-                    tc->plane_v[hh * tc->stride_v + x0] =
-                        (stbv_u8)(vv > 255u ? 255u : vv);
+            if (sh == 0) {
+                for (hh = 0; hh < h; hh++) {
+                    su = pu16 + (size_t)hh * tc->stride_u;
+                    sv = pv16 + (size_t)hh * tc->stride_v;
+                    du = tc->plane_u + (size_t)hh * tc->stride_u;
+                    dv = tc->plane_v + (size_t)hh * tc->stride_v;
+                    for (x0 = 0; x0 < w; x0++) {
+                        du[x0] = (stbv_u8)su[x0];
+                        dv[x0] = (stbv_u8)sv[x0];
+                    }
                 }
+            } else {
+                for (hh = 0; hh < h; hh++) {
+                    su = pu16 + (size_t)hh * tc->stride_u;
+                    sv = pv16 + (size_t)hh * tc->stride_v;
+                    du = tc->plane_u + (size_t)hh * tc->stride_u;
+                    dv = tc->plane_v + (size_t)hh * tc->stride_v;
+                    for (x0 = 0; x0 < w; x0++) {
+                        unsigned vu = (unsigned)su[x0] >> sh;
+                        unsigned vv = (unsigned)sv[x0] >> sh;
+                        du[x0] = (stbv_u8)(vu > 255u ? 255u : vu);
+                        dv[x0] = (stbv_u8)(vv > 255u ? 255u : vv);
+                    }
+                }
+            }
         }
     }
 oom16:
@@ -3877,6 +3935,236 @@ const char *stb_avif_failure_reason(void)
 void stb_avif_free(void *ptr)
 {
     free(ptr);
+}
+
+static void stb_avif_yuv_to_rgb(unsigned char *result,
+                                const unsigned char *plane_y, int stride_y,
+                                const unsigned char *plane_u, int stride_u,
+                                const unsigned char *plane_v, int stride_v,
+                                const unsigned char *alpha_plane, int alpha_stride,
+                                int width, int height, int output_channels,
+                                int monochrome, int sx, int sy,
+                                int color_range, int matrix_coefficients)
+{
+    /* Convert YUV to RGB */
+    if (monochrome && output_channels == 1) {
+        /* Direct copy of luma */
+        int row;
+        for (row = 0; row < height; row++) {
+            memcpy(result + (size_t)row * width,
+                   plane_y + (size_t)row * stride_y,
+                   (size_t)width);
+        }
+    } else if (monochrome || !plane_u || !plane_v ||
+               (output_channels != 3 && output_channels != 4)) {
+        /* Slow/general path for neutral chroma or non-RGB channel counts. */
+        int row, col;
+        int uv_h = (height + (1 << sy) - 1) >> sy;
+        int uv_w = (width + (1 << sx) - 1) >> sx;
+
+        for (row = 0; row < height; row++) {
+            for (col = 0; col < width; col++) {
+                int y_val, u_val, v_val;
+                int r, g, b;
+
+                y_val = (int)plane_y[row * stride_y + col];
+
+                if (monochrome || !plane_u || !plane_v) {
+                    /* neutral chroma for monochrome -> grey = luma */
+                    u_val = 128;
+                    v_val = 128;
+                } else if (sx > 0 || sy > 0) {
+                    int uv_r = row >> sy;
+                    int uv_c = col >> sx;
+                    if (uv_r >= uv_h) uv_r = uv_h - 1;
+                    if (uv_c >= uv_w) uv_c = uv_w - 1;
+                    if (uv_r < 0) uv_r = 0;
+                    if (uv_c < 0) uv_c = 0;
+                    u_val = (int)plane_u[uv_r * stride_u + uv_c];
+                    v_val = (int)plane_v[uv_r * stride_v + uv_c];
+                } else {
+                    u_val = (int)plane_u[row * stride_u + col];
+                    v_val = (int)plane_v[row * stride_v + col];
+                }
+
+                /* Range expansion for limited range (color_range=0) */
+                if (color_range == 0) {
+                    y_val = ((y_val - 16) * 255) / 219;
+                    if (y_val < 0) y_val = 0;
+                    if (y_val > 255) y_val = 255;
+                }
+                u_val -= 128;
+                v_val -= 128;
+
+                /* Color matrix based on sequence header matrix_coefficients */
+                {
+                    int mc = matrix_coefficients;
+                    if (mc == 0) {
+                        r = v_val + 128;
+                        g = y_val;
+                        b = u_val + 128;
+                    } else if (mc >= 8 && mc <= 10) {
+                        r = y_val + ((378 * v_val) >> 8);
+                        g = y_val - ((42 * u_val + 146 * v_val) >> 8);
+                        b = y_val + ((482 * u_val) >> 8);
+                    } else if (mc == 1 || mc == 2) {
+                        r = y_val + ((403 * v_val) >> 8);
+                        g = y_val - ((48 * u_val + 120 * v_val) >> 8);
+                        b = y_val + ((475 * u_val) >> 8);
+                    } else {
+                        r = y_val + ((359 * v_val) >> 8);
+                        g = y_val - ((88 * u_val + 183 * v_val) >> 8);
+                        b = y_val + ((454 * u_val) >> 8);
+                    }
+                }
+
+                if (r < 0) r = 0;
+                if (r > 255) r = 255;
+                if (g < 0) g = 0;
+                if (g > 255) g = 255;
+                if (b < 0) b = 0;
+                if (b > 255) b = 255;
+
+                result[(row * width + col) * output_channels + 0] = (unsigned char)r;
+                result[(row * width + col) * output_channels + 1] = (unsigned char)g;
+                result[(row * width + col) * output_channels + 2] = (unsigned char)b;
+
+                if (output_channels == 4) {
+                    if (alpha_plane)
+                        result[(row * width + col) * 4 + 3] =
+                            alpha_plane[(size_t)row * alpha_stride + col];
+                    else
+                        result[(row * width + col) * 4 + 3] = 255;
+                }
+            }
+        }
+    } else {
+        /* Fast RGB/RGBA path: hoist matrix, range, chroma and alpha
+         * decisions out of the per-pixel loop. */
+        int row, col, i;
+        int ymap[256];
+        int mc = matrix_coefficients;
+        int oc = output_channels;
+        int uv_h = (height + (1 << sy) - 1) >> sy;
+        if (color_range == 0) {
+            for (i = 0; i < 256; i++) {
+                int v = ((i - 16) * 255) / 219;
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                ymap[i] = v;
+            }
+        } else {
+            for (i = 0; i < 256; i++) ymap[i] = i;
+        }
+        for (row = 0; row < height; row++) {
+            const unsigned char *yrow = plane_y + (size_t)row * stride_y;
+            int uvr = row >> sy;
+            const unsigned char *urow;
+            const unsigned char *vrow;
+            const unsigned char *arow;
+            unsigned char *orow;
+            if (uvr >= uv_h) uvr = uv_h - 1;
+            urow = plane_u + (size_t)uvr * stride_u;
+            vrow = plane_v + (size_t)uvr * stride_v;
+            arow = alpha_plane ?
+                alpha_plane + (size_t)row * alpha_stride : NULL;
+            orow = result + (size_t)row * width * oc;
+            if (mc == 0) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int r = vrow[uc];
+                    int g = yv;
+                    int b = urow[uc];
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else if (mc >= 8 && mc <= 10) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((378 * v) >> 8);
+                    int g = yv - ((42 * u + 146 * v) >> 8);
+                    int b = yv + ((482 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else if (mc == 1 || mc == 2) {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((403 * v) >> 8);
+                    int g = yv - ((48 * u + 120 * v) >> 8);
+                    int b = yv + ((475 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            } else {
+                for (col = 0; col < width; col++) {
+                    int uc = col >> sx;
+                    int yv = ymap[yrow[col]];
+                    int u = (int)urow[uc] - 128;
+                    int v = (int)vrow[uc] - 128;
+                    int r = yv + ((359 * v) >> 8);
+                    int g = yv - ((88 * u + 183 * v) >> 8);
+                    int b = yv + ((454 * u) >> 8);
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
+                    orow[0] = (unsigned char)r;
+                    orow[1] = (unsigned char)g;
+                    orow[2] = (unsigned char)b;
+                    orow += oc;
+                }
+            }
+            if (oc == 4) {
+                unsigned char *ap = result + (size_t)row * width * oc + 3;
+                if (arow) {
+                    for (col = 0; col < width; col++) {
+                        *ap = arow[col];
+                        ap += 4;
+                    }
+                } else {
+                    for (col = 0; col < width; col++) {
+                        *ap = 255;
+                        ap += 4;
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 unsigned char *stb_avif_load_from_file(const char *filePath,
@@ -4616,112 +4904,14 @@ ivf_decoded:
     }
 
     /* Convert YUV to RGB */
-    if (sh.monochrome && output_channels == 1) {
-        /* Direct copy of luma */
-        int row, col;
-        for (row = 0; row < info.height; row++) {
-            for (col = 0; col < info.width; col++) {
-                result[row * info.width * output_channels + col] =
-                    info.plane_y[row * info.stride_y + col];
-            }
-        }
-    } else {
-        /* YUV (4:2:0 or 4:4:4) to RGBA conversion */
-        int row, col;
-        int uv_h = (info.height + (1 << sh.subsampling_y) - 1) >> sh.subsampling_y;
-        int uv_w = (info.width + (1 << sh.subsampling_x) - 1) >> sh.subsampling_x;
-
-        for (row = 0; row < info.height; row++) {
-            for (col = 0; col < info.width; col++) {
-                int y_val, u_val, v_val;
-                int r, g, b;
-
-                y_val = (int)info.plane_y[row * info.stride_y + col];
-
-                if (sh.monochrome || !info.plane_u || !info.plane_v) {
-                    /* neutral chroma for monochrome -> grey = luma */
-                    u_val = 128;
-                    v_val = 128;
-                } else if (sh.subsampling_x > 0 || sh.subsampling_y > 0) {
-                    /* any subsampling (4:2:0 AND 4:2:2) needs scaled
-                     * chroma coords; the old y-only test made 4:2:2
-                     * sample chroma at full rate -> half-width
-                     * stretched colour bands. */
-                    int uv_r = row >> sh.subsampling_y;
-                    int uv_c = col >> sh.subsampling_x;
-                    if (uv_r >= uv_h) uv_r = uv_h - 1;
-                    if (uv_c >= uv_w) uv_c = uv_w - 1;
-                    if (uv_r < 0) uv_r = 0;
-                    if (uv_c < 0) uv_c = 0;
-                    u_val = (int)info.plane_u[uv_r * info.stride_u + uv_c];
-                    v_val = (int)info.plane_v[uv_r * info.stride_v + uv_c];
-                } else {
-                    u_val = (int)info.plane_u[row * info.stride_u + col];
-                    v_val = (int)info.plane_v[row * info.stride_v + col];
-                }
-
-                /* NOTE: planes are already scaled to 8-bit in the
-                 * u16 -> u8 conversion above (lines ~3662-3745).
-                 * Do NOT apply a second bit-depth shift here. */
-
-                /* Range expansion for limited range (color_range=0) */
-                if (sh.color_range == 0) {
-                    y_val = ((y_val - 16) * 255) / 219;
-                    if (y_val < 0) y_val = 0;
-                    if (y_val > 255) y_val = 255;
-                }
-                u_val -= 128;
-                v_val -= 128;
-
-                /* Color matrix based on sequence header matrix_coefficients */
-                {
-                    int mc = sh.matrix_coefficients;
-                    if (mc == 0) {
-                        /* AV1/H.273 matrix 0 is GBR: Y=G, Cb=B, Cr=R.
-                         * u_val/v_val were centered above, so restore the
-                         * unsigned plane values here. */
-                        r = v_val + 128;
-                        g = y_val;
-                        b = u_val + 128;
-                    } else if (mc >= 8 && mc <= 10) {
-                        /* BT.2020: Kr=0.2627, Kb=0.0593 */
-                        r = y_val + ((378 * v_val) >> 8);
-                        g = y_val - ((42 * u_val + 146 * v_val) >> 8);
-                        b = y_val + ((482 * u_val) >> 8);
-                    } else if (mc == 1 || mc == 2) {
-                        /* BT.709: Kr=0.2126, Kb=0.0722 */
-                        r = y_val + ((403 * v_val) >> 8);
-                        g = y_val - ((48 * u_val + 120 * v_val) >> 8);
-                        b = y_val + ((475 * u_val) >> 8);
-                    } else {
-                        r = y_val + ((359 * v_val) >> 8);
-                        g = y_val - ((88 * u_val + 183 * v_val) >> 8);
-                        b = y_val + ((454 * u_val) >> 8);
-                    }
-                }
-
-                /* Clamp */
-                if (r < 0) r = 0;
-                if (r > 255) r = 255;
-                if (g < 0) g = 0;
-                if (g > 255) g = 255;
-                if (b < 0) b = 0;
-                if (b > 255) b = 255;
-
-                result[(row * info.width + col) * output_channels + 0] = (unsigned char)r;
-                result[(row * info.width + col) * output_channels + 1] = (unsigned char)g;
-                result[(row * info.width + col) * output_channels + 2] = (unsigned char)b;
-
-                if (output_channels == 4) {
-                    if (info.alpha_plane)
-                        result[(row * info.width + col) * 4 + 3] =
-                            info.alpha_plane[(size_t)row * info.alpha_stride + col];
-                    else
-                        result[(row * info.width + col) * 4 + 3] = 255;
-                }
-            }
-        }
-    }
+    stb_avif_yuv_to_rgb(result,
+                        info.plane_y, info.stride_y,
+                        info.plane_u, info.stride_u,
+                        info.plane_v, info.stride_v,
+                        info.alpha_plane, info.alpha_stride,
+                        info.width, info.height, output_channels,
+                        sh.monochrome, sh.subsampling_x, sh.subsampling_y,
+                        sh.color_range, sh.matrix_coefficients);
 
     stb_avif_g_last_alpha = info.alpha_plane;
     stb_avif_g_last_alpha_stride = info.alpha_plane ? info.alpha_stride : 0;

@@ -555,13 +555,12 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         txtp = c->lossless ? STBV_AV1_TX_WHT_WHT : STBV_AV1_TX_DCT_DCT;
     }
 
-    /* Store luma txtp for inter/IBC chroma derivation */
+    /* Store luma txtp for inter/IBC chroma derivation.  Intra chroma
+     * never reads this map, so skip both the per-position fill and the
+     * per-block zeroing for the common intra-only case. */
     if (!is_chroma) {
         c->luma_txtp = txtp;
-        /* Store in per-position txtp map (dav1d read_coef_tree: txtp_map).
-         * SB-local coordinates: (x4 & 31, y4 & 31).
-         * Fill all 4x4 positions covered by this TX leaf. */
-        {
+        if (!c->is_intra) {
             int sbx = x4 & 31;
             int sby = y4 & 31;
             int dx, dy;
@@ -587,18 +586,17 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         /* A skipped transform has the fixed residual context 0x40. */
         stbv_av1_res_mark_unc(rs, x4, y4, txw4, txh4, (stbv_u8)0x40);
         if (c->recon && c->recon->cf) {
-            /* coefficient count is (4w)*(4h): dims are in 4x4 units */
-            int n = stbv_av1_tx_dims[tx].w * stbv_av1_tx_dims[tx].h * 16;
-            int i;
-            for (i = 0; i < n; i++) c->recon->cf[i] = 0;
+            /* A skipped transform has no residual; pass eob=-1 (none)
+             * instead of clearing the coefficient buffer and adding a
+             * zero transform. */
             if (is_chroma) {
                 if (c->recon->chroma_txb)
                     c->recon->chroma_txb(c->recon->ud, chroma - 1, x4, y4,
-                                         tx, txtp, 0, c->recon->cf);
+                                         tx, txtp, -1, c->recon->cf);
             } else {
                 if (c->recon->luma_txb)
                     c->recon->luma_txb(c->recon->ud, x4, y4,
-                                       tx, txtp, 0, c->recon->cf);
+                                       tx, txtp, -1, c->recon->cf);
         }
     }
     return 0;
@@ -670,14 +668,10 @@ static int stbv_av1_leaf_tx_plane(struct stb_av1_msac *msac,
         if (out)
             out->eob = eob;
         if (c->recon && c->recon->cf) {
-            /* coefficient count is (4w)*(4h): dims are in 4x4 units */
-            int n = stbv_av1_tx_dims[tx].w * stbv_av1_tx_dims[tx].h * 16;
-            int i;
-            for (i = 0; i < n; i++) c->recon->cf[i] = cf[i];
             if (is_chroma) {
-                if (c->recon->chroma_txb) c->recon->chroma_txb(c->recon->ud, chroma-1, x4, y4, tx, txtp, eob, c->recon->cf);
+                if (c->recon->chroma_txb) c->recon->chroma_txb(c->recon->ud, chroma-1, x4, y4, tx, txtp, eob, cf);
             } else {
-                if (c->recon->luma_txb) c->recon->luma_txb(c->recon->ud, x4, y4, tx, txtp, eob, c->recon->cf);
+                if (c->recon->luma_txb) c->recon->luma_txb(c->recon->ud, x4, y4, tx, txtp, eob, cf);
             }
         }
     stbv_av1_res_mark(rs, x4, y4, txw4, txh4, res_ctx);
@@ -1350,7 +1344,6 @@ static int stbv_av1_decode_leaf_syntax(struct stb_av1_msac *msac,
     c.recon = recon;
     c.ss_hor = 0;
     c.ss_ver = 0;
-    memset(c.luma_txtp_map, 0, sizeof(c.luma_txtp_map));
     if (!msac || !cdf || !state || bs < 0 || bs >= STBV_AV1_N_BS_SIZES)
         return -1;
     bw4 = stbv_av1_block_dimensions[bs][0];
@@ -1941,6 +1934,8 @@ static int stbv_av1_decode_leaf_syntax(struct stb_av1_msac *msac,
     c.hbd = seq ? (int)seq->hbd : 0;
     c.block_skip = (int)block_skip;
     c.is_intra = intra_flag;
+    if (!c.is_intra)
+        memset(c.luma_txtp_map, 0, sizeof(c.luma_txtp_map));
     /* TXTP mode: dav1d maps FILTER_PRED to the filter angle's directional
      * mode (dav1d_filter_mode_to_y_mode), unlike the neighbour-mode map
      * which uses DC_PRED. */
