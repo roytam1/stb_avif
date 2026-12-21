@@ -1,7 +1,7 @@
-/* stb_avif.h - v0.01 - AVIF image decoder - public domain
+/* stb_avif.h - v0.01 - AVIF / HEIC image decoder - public domain
  *                                                  - http://github.com/nothings/stb
  *
- * A single-header C89 library for decoding AVIF images.
+ * A single-header C89 library for decoding AVIF and HEIC images.
  *
  * REFERENCES
  *   libavif - https://github.com/AOMediaCodec/libavif
@@ -41,10 +41,16 @@
  *   Without it, the built-in AV1 decoder will be used.
  *
  *   Supported formats:
- *     - Profile 0 (Main): 8-bit, 4:2:0, 4:2:2, 4:4:4
- *     - Profile 1 (High): 8/10-bit, 4:2:0, 4:2:2, 4:4:4
- *     - Monochrome (limited)
+ *     - AVIF: Profile 0 (Main): 8-bit, 4:2:0, 4:2:2, 4:4:4
+ *     - AVIF: Profile 1 (High): 8/10-bit, 4:2:0, 4:2:2, 4:4:4
+ *     - AVIF: Monochrome (limited)
+ *     - HEIC: HEVC Main/Main10 still pictures, 8/10/12-bit,
+ *       4:2:0/4:2:2/4:4:4, monochrome, alpha items, HEIF grids,
+ *       clap/irot/imir transforms
  *     - Still images only (no sequences)
+ *     - Define STB_AVIF_NO_HEIC to compile out HEIC/HEVC support
+ *     - Define STB_AVIF_NO_AVIF to compile out AVIF/AV1 support
+ *       (STB_AVIF_NO_AVIF and STB_AVIF_NO_HEIC are mutually exclusive)
  *
  * LICENSE
  *
@@ -57,6 +63,10 @@
 
 #ifndef STB_AVIF_H
 #define STB_AVIF_H
+
+#if defined(STB_AVIF_NO_AVIF) && defined(STB_AVIF_NO_HEIC)
+#error "STB_AVIF_NO_AVIF and STB_AVIF_NO_HEIC cannot both be defined"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -176,7 +186,7 @@ unsigned char *stb_avif_load_from_file(const char *filePath,
 
 /* Optional dav1d backend for correct AV1 decoding.
    Define STB_AVIF_USE_DAV1D and link with -ldav1d */
-#ifdef STB_AVIF_USE_DAV1D
+#if defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 #include <dav1d/dav1d.h>
 #endif
 
@@ -185,6 +195,10 @@ unsigned char *stb_avif_load_from_file(const char *filePath,
 #ifndef STBV_U8_DEFINED
 typedef unsigned char stbv_u8;
 #define STBV_U8_DEFINED 1
+#endif
+#ifndef STBV_I16_DEFINED
+typedef signed short stbv_i16;
+#define STBV_I16_DEFINED 1
 #endif
 #ifndef STBV_U16_DEFINED
 typedef unsigned short stbv_u16;
@@ -210,7 +224,7 @@ __extension__ typedef unsigned long long stbv_u64;
 #endif
 #include "stb_av1_getbits.h"
 
-#ifndef STB_AVIF_USE_DAV1D
+#if !defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 #include "stb_av1_scalar.h"
 #include "stb_av1_ipred.h"
 #include "stb_av1_leaf.h"
@@ -237,41 +251,47 @@ __extension__ typedef unsigned long long stbv_u64;
 /* We avoid stdint.h for strict C89 compatibility.
    Define our own fixed-size types (guarded if scalar headers already included). */
 #ifndef STB_AV1_SCALAR_H
-typedef unsigned char  stbv_u8;
+#ifndef STBV_S8_DEFINED
 typedef signed char    stbv_s8;
-typedef unsigned short stbv_u16;
+#define STBV_S8_DEFINED 1
+#endif
+#ifndef STBV_S16_DEFINED
 typedef signed short   stbv_s16;
-typedef unsigned int   stbv_u32;
+#define STBV_S16_DEFINED 1
+#endif
+#ifndef STBV_S32_DEFINED
 typedef signed int     stbv_s32;
+#define STBV_S32_DEFINED 1
+#endif
 #ifndef STBV_I32_DEFINED
 #define STBV_I32_DEFINED
 typedef signed int     stbv_i32;
 #endif
 #endif
-#ifndef STB_AV1_SCALAR_H
+#ifndef STBV_S64_DEFINED
 /* The AV1 decoder needs native 64-bit arithmetic for MSAC and bit reading.
    C89 has no standard 64-bit integer type, so use the compiler extensions
    available on the supported C89-era toolchains. */
 #ifndef STB_AVIF_NO_64BIT
   #if defined(_MSC_VER)
-    typedef unsigned __int64 stbv_u64;
     typedef __int64          stbv_s64;
   #else
-    typedef unsigned long long stbv_u64;
-    typedef long long          stbv_s64;
+    __extension__ typedef long long stbv_s64;
   #endif
 #else
   #error "stb_avif requires 64-bit integer support"
 #endif
+#define STBV_S64_DEFINED 1
 #endif
 
 /* ----------- ERROR HANDLING ----------- */
 
 static const char *stb_avif_error_msg = "no error";
+#ifndef STB_AVIF_NO_AVIF
 static jmp_buf stb_avif_jmp;
-
 #define STB_AVIF_ERROR(msg) do { stb_avif_error_msg = msg; longjmp(stb_avif_jmp, 1); } while (0)
 #define STB_AVIF_CHECK(cond, msg) do { if (!(cond)) STB_AVIF_ERROR(msg); } while (0)
+#endif
 
 /* ----------- MEMORY ALLOCATION ----------- */
 
@@ -294,22 +314,30 @@ static void stb_avif_free_internal(void *ptr)
     free(ptr);
 }
 
-#ifndef STB_AVIF_USE_DAV1D
+#if !defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 #include "stb_av1_lr.h"
 #endif
 
 /* ----------- BITSTREAM READER ----------- */
+#ifndef STB_AVIF_NO_AVIF
 int sh_parsed_ok = 0;
 int probe_seq_hbd = 0, probe_seq_mono = 0;
+#endif
 
 /* ----------- ISOBMFF/HEIF BOX PARSER ----------- */
 
+/* Known box types as 32-bit integers (big-endian ASCII) */
+#define STB_AVIF_FOURCC(a,b,c,d) ((stbv_u32)((a)<<24|(b)<<16|(c)<<8|(d)))
+
+#ifndef STB_AVIF_NO_HEIC
+#include "stb_hevc_decode.h"
+#include "stb_hevc_heic.h"
+#endif
+
+#ifndef STB_AVIF_NO_AVIF
 /* Box header: size (4 or 8 bytes) + type (4 bytes) */
 #define STB_AVIF_BOX_HEADER_SIZE 8
 #define STB_AVIF_BOX_EXTENDED_SIZE 16
-
-/* Known box types as 32-bit integers (big-endian ASCII) */
-#define STB_AVIF_FOURCC(a,b,c,d) ((stbv_u32)((a)<<24|(b)<<16|(c)<<8|(d)))
 #define STB_AVIF_BOX_FTYP   STB_AVIF_FOURCC('f','t','y','p')
 #define STB_AVIF_BOX_META   STB_AVIF_FOURCC('m','e','t','a')
 #define STB_AVIF_BOX_HDLR   STB_AVIF_FOURCC('h','d','l','r')
@@ -3835,6 +3863,7 @@ oom16:
 }
 
 #endif /* !STB_AVIF_USE_DAV1D */
+#endif /* !STB_AVIF_NO_AVIF */
 
 /* -------------------------------------------------------------------------- */
 /* MAIN API IMPLEMENTATION                                                    */
@@ -3889,16 +3918,17 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
                                           int *x, int *y, int *channels,
                                           int req_channels)
 {
+#ifndef STB_AVIF_NO_AVIF
     struct stb_av1_getbits gb;
-    
     struct stb_avif_avif_info info;
     struct stb_av1_sequence_header sh;
     struct stb_av1_frame_header fh;
     struct stb_av1_tile_context tc;
     struct stb_av1_getbits obu_gb;
     struct stb_av1_bool_reader br;
-    unsigned char *result = NULL;
     int output_channels;
+#endif
+    unsigned char *result = NULL;
 
     /* Free YUV planes from previous load. */
     if (stb_avif_g_last_yuv_y) { stb_avif_free_internal(stb_avif_g_last_yuv_y); stb_avif_g_last_yuv_y = NULL; }
@@ -3914,6 +3944,7 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
     }
     stb_avif_g_last_alpha_stride = 0;
 
+#ifndef STB_AVIF_NO_AVIF
     /* Initialize info struct */
     memset(&info, 0, sizeof(info));
     info.bit_depth = 8;
@@ -3925,12 +3956,30 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
     memset(&sh, 0, sizeof(sh));
     memset(&fh, 0, sizeof(fh));
     memset(&tc, 0, sizeof(tc));
+#endif
 
     result = NULL;
 
     /* Validate input */
-    STB_AVIF_CHECK(data != NULL && len >= 16, "Invalid input data");
+    if (data == NULL || len < 16) {
+        stb_avif_error_msg = "Invalid input data";
+        return NULL;
+    }
 
+#ifndef STB_AVIF_NO_HEIC
+    {
+        unsigned char *heic_result = NULL;
+        if (stb_avif_try_heic(data, len, x, y, channels, req_channels,
+                              &heic_result)) {
+            return heic_result;
+        }
+    }
+#endif
+
+#ifdef STB_AVIF_NO_AVIF
+    stb_avif_error_msg = "Unsupported image format (AVIF support disabled)";
+    return NULL;
+#else
     /* Detect IVF container (starts with "DKIF") */
     if (data[0] == 'D' && data[1] == 'K' && data[2] == 'I' && data[3] == 'F') {
         unsigned hdr_len;
@@ -4710,6 +4759,7 @@ error_exit:
     if (info.plane_v) stb_avif_free_internal(info.plane_v);
     if (result) stb_avif_free_internal(result);
     return NULL;
+#endif /* STB_AVIF_NO_AVIF */
 }
 
 #endif /* STB_AVIF_IMPLEMENTATION */

@@ -15,8 +15,8 @@ import tempfile
 SRC_DIR = r'.'
 DIST_DIR = os.path.join(SRC_DIR, 'dist')
 
-INCLUDE_RE = re.compile(r'^\s*#include\s+"(stb_av1_\w+\.h)"\s*$', re.MULTILINE)
-GUARD_RE = re.compile(r'^\s*#ifndef\s+(STB_AV1_\w+_H)\s*$')
+INCLUDE_RE = re.compile(r'^\s*#include\s+"(stb_(?:av1|hevc)_\w+\.h)"\s*$', re.MULTILINE)
+GUARD_RE = re.compile(r'^\s*#ifndef\s+(STB_(?:AV1|HEVC)_\w+_H)\s*$')
 
 
 def extract_guard(content):
@@ -49,7 +49,7 @@ def expand_includes(fname, seen_guards, cache):
     result = []
     result.append(f'\n/* ===== {fname} ===== */\n')
     for line in content.splitlines(keepends=True):
-        m = re.match(r'\s*#include\s+"(stb_av1_\w+\.h)"', line)
+        m = re.match(r'\s*#include\s+"(stb_(?:av1|hevc)_\w+\.h)"', line)
         if m:
             dep = m.group(1)
             dep_content = expand_includes(dep, seen_guards, cache)
@@ -98,7 +98,7 @@ def build_single_header():
                     depth -= 1
                     if depth == 0:
                         block_end = j
-                elif re.match(r'\s*#include\s+"stb_av1_\w+\.h"', s):
+                elif re.match(r'\s*#include\s+"stb_(?:av1|hevc)_\w+\.h"', s):
                     include_lines.append(lines[j])
                 elif s == '' or s.startswith('/*') or s.startswith('*') or s.startswith('//'):
                     pass
@@ -110,7 +110,7 @@ def build_single_header():
 
             if only_includes and block_end >= 0:
                 for inc_line in include_lines:
-                    m = re.match(r'\s*#include\s+"(stb_av1_\w+\.h)"', inc_line)
+                    m = re.match(r'\s*#include\s+"(stb_(?:av1|hevc)_\w+\.h)"', inc_line)
                     if m:
                         content = expand_includes(m.group(1), seen_guards, cache)
                         if content:
@@ -118,8 +118,8 @@ def build_single_header():
                 i = block_end + 1
                 continue
 
-        # Handle standalone #include "stb_av1_*.h" lines
-        m = re.match(r'\s*#include\s+"(stb_av1_\w+\.h)"', stripped)
+        # Handle standalone #include "stb_av1_*.h" / "stb_hevc_*.h" lines
+        m = re.match(r'\s*#include\s+"(stb_(?:av1|hevc)_\w+\.h)"', stripped)
         if m:
             content = expand_includes(m.group(1), seen_guards, cache)
             if content:

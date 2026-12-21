@@ -1,7 +1,7 @@
-/* stb_avif.h - v0.01 - AVIF image decoder - public domain
+/* stb_avif.h - v0.01 - AVIF / HEIC image decoder - public domain
  *                                                  - http://github.com/nothings/stb
  *
- * A single-header C89 library for decoding AVIF images.
+ * A single-header C89 library for decoding AVIF and HEIC images.
  *
  * REFERENCES
  *   libavif - https://github.com/AOMediaCodec/libavif
@@ -41,10 +41,16 @@
  *   Without it, the built-in AV1 decoder will be used.
  *
  *   Supported formats:
- *     - Profile 0 (Main): 8-bit, 4:2:0, 4:2:2, 4:4:4
- *     - Profile 1 (High): 8/10-bit, 4:2:0, 4:2:2, 4:4:4
- *     - Monochrome (limited)
+ *     - AVIF: Profile 0 (Main): 8-bit, 4:2:0, 4:2:2, 4:4:4
+ *     - AVIF: Profile 1 (High): 8/10-bit, 4:2:0, 4:2:2, 4:4:4
+ *     - AVIF: Monochrome (limited)
+ *     - HEIC: HEVC Main/Main10 still pictures, 8/10/12-bit,
+ *       4:2:0/4:2:2/4:4:4, monochrome, alpha items, HEIF grids,
+ *       clap/irot/imir transforms
  *     - Still images only (no sequences)
+ *     - Define STB_AVIF_NO_HEIC to compile out HEIC/HEVC support
+ *     - Define STB_AVIF_NO_AVIF to compile out AVIF/AV1 support
+ *       (STB_AVIF_NO_AVIF and STB_AVIF_NO_HEIC are mutually exclusive)
  *
  * LICENSE
  *
@@ -57,6 +63,10 @@
 
 #ifndef STB_AVIF_H
 #define STB_AVIF_H
+
+#if defined(STB_AVIF_NO_AVIF) && defined(STB_AVIF_NO_HEIC)
+#error "STB_AVIF_NO_AVIF and STB_AVIF_NO_HEIC cannot both be defined"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -176,7 +186,7 @@ unsigned char *stb_avif_load_from_file(const char *filePath,
 
 /* Optional dav1d backend for correct AV1 decoding.
    Define STB_AVIF_USE_DAV1D and link with -ldav1d */
-#ifdef STB_AVIF_USE_DAV1D
+#if defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 #include <dav1d/dav1d.h>
 #endif
 
@@ -185,6 +195,10 @@ unsigned char *stb_avif_load_from_file(const char *filePath,
 #ifndef STBV_U8_DEFINED
 typedef unsigned char stbv_u8;
 #define STBV_U8_DEFINED 1
+#endif
+#ifndef STBV_I16_DEFINED
+typedef signed short stbv_i16;
+#define STBV_I16_DEFINED 1
 #endif
 #ifndef STBV_U16_DEFINED
 typedef unsigned short stbv_u16;
@@ -472,6 +486,7 @@ static size_t stb_av1_getbits_size(const struct stb_av1_getbits *c)
 
 #endif /* STB_AV1_GETBITS_H */
 
+#if !defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 
 /* ===== stb_av1_scalar.h ===== */
 /*
@@ -11859,6 +11874,7 @@ cleanup:
 }
 
 #endif /* STB_AV1_CDEF_H */
+#endif
 
 /* ----------- CONFIGURATION ----------- */
 
@@ -11879,41 +11895,47 @@ cleanup:
 /* We avoid stdint.h for strict C89 compatibility.
    Define our own fixed-size types (guarded if scalar headers already included). */
 #ifndef STB_AV1_SCALAR_H
-typedef unsigned char  stbv_u8;
+#ifndef STBV_S8_DEFINED
 typedef signed char    stbv_s8;
-typedef unsigned short stbv_u16;
+#define STBV_S8_DEFINED 1
+#endif
+#ifndef STBV_S16_DEFINED
 typedef signed short   stbv_s16;
-typedef unsigned int   stbv_u32;
+#define STBV_S16_DEFINED 1
+#endif
+#ifndef STBV_S32_DEFINED
 typedef signed int     stbv_s32;
+#define STBV_S32_DEFINED 1
+#endif
 #ifndef STBV_I32_DEFINED
 #define STBV_I32_DEFINED
 typedef signed int     stbv_i32;
 #endif
 #endif
-#ifndef STB_AV1_SCALAR_H
+#ifndef STBV_S64_DEFINED
 /* The AV1 decoder needs native 64-bit arithmetic for MSAC and bit reading.
    C89 has no standard 64-bit integer type, so use the compiler extensions
    available on the supported C89-era toolchains. */
 #ifndef STB_AVIF_NO_64BIT
   #if defined(_MSC_VER)
-    typedef unsigned __int64 stbv_u64;
     typedef __int64          stbv_s64;
   #else
-    typedef unsigned long long stbv_u64;
-    typedef long long          stbv_s64;
+    __extension__ typedef long long stbv_s64;
   #endif
 #else
   #error "stb_avif requires 64-bit integer support"
 #endif
+#define STBV_S64_DEFINED 1
 #endif
 
 /* ----------- ERROR HANDLING ----------- */
 
 static const char *stb_avif_error_msg = "no error";
+#ifndef STB_AVIF_NO_AVIF
 static jmp_buf stb_avif_jmp;
-
 #define STB_AVIF_ERROR(msg) do { stb_avif_error_msg = msg; longjmp(stb_avif_jmp, 1); } while (0)
 #define STB_AVIF_CHECK(cond, msg) do { if (!(cond)) STB_AVIF_ERROR(msg); } while (0)
+#endif
 
 /* ----------- MEMORY ALLOCATION ----------- */
 
@@ -11936,6 +11958,7 @@ static void stb_avif_free_internal(void *ptr)
     free(ptr);
 }
 
+#if !defined(STB_AVIF_USE_DAV1D) && !defined(STB_AVIF_NO_AVIF)
 
 /* ===== stb_av1_lr.h ===== */
 /*
@@ -13591,19 +13614,6958 @@ static void stb_av1_lr_frame(unsigned short *plane_y, unsigned short *plane_u,
 }
 
 #endif /* STB_AV1_LR_H */
+#endif
 
 /* ----------- BITSTREAM READER ----------- */
+#ifndef STB_AVIF_NO_AVIF
 int sh_parsed_ok = 0;
 int probe_seq_hbd = 0, probe_seq_mono = 0;
+#endif
 
 /* ----------- ISOBMFF/HEIF BOX PARSER ----------- */
 
+/* Known box types as 32-bit integers (big-endian ASCII) */
+#define STB_AVIF_FOURCC(a,b,c,d) ((stbv_u32)((a)<<24|(b)<<16|(c)<<8|(d)))
+
+#ifndef STB_AVIF_NO_HEIC
+
+/* ===== stb_hevc_decode.h ===== */
+/*
+ * stb_hevc_decode.h - HEVC still-picture decoder (intra / IDR).
+ */
+#ifndef STB_HEVC_DECODE_H
+#define STB_HEVC_DECODE_H
+
+
+/* ===== stb_hevc_internal.h ===== */
+/*
+ * stb_hevc_internal.h - shared decoder state for the HEVC still decoder.
+ */
+#ifndef STB_HEVC_INTERNAL_H
+#define STB_HEVC_INTERNAL_H
+
+
+/* ===== stb_hevc_cabac.h ===== */
+/*
+ * stb_hevc_cabac.h - HEVC CABAC arithmetic decoder.
+ *
+ * The arithmetic coder state machine mirrors the well-known H.264/HEVC
+ * 16-bit range coder implementation used by FFmpeg, with H.265 context
+ * initialisation and syntax-specific helpers.
+ */
+#ifndef STB_HEVC_CABAC_H
+#define STB_HEVC_CABAC_H
+
+
+/* ===== stb_hevc_tables.h ===== */
+/* Generated constant tables for HEVC decoding (H.265). */
+#ifndef STB_HEVC_TABLES_H
+#define STB_HEVC_TABLES_H
+
+#ifndef STBV_I8_DEFINED
+typedef signed char stbv_i8;
+#define STBV_I8_DEFINED 1
+#endif
+
+static const stbv_u8 stb_hevc_cabac_init_values[3][199] = {
+    {
+    153, 200, 139, 141, 157, 154, 154, 154, 154, 154, 154, 154, 154, 184, 154, 154,
+    154, 184, 63, 139, 154, 154, 154, 154, 154, 154, 154, 154, 154, 154, 154, 154,
+    154, 154, 154, 154, 154, 153, 138, 138, 111, 141, 94, 138, 182, 154, 154, 139,
+    139, 139, 139, 139, 139, 110, 110, 124, 125, 140, 153, 125, 127, 140, 109, 111,
+    143, 127, 111, 79, 108, 123, 63, 110, 110, 124, 125, 140, 153, 125, 127, 140,
+    109, 111, 143, 127, 111, 79, 108, 123, 63, 91, 171, 134, 141, 111, 111, 125,
+    110, 110, 94, 124, 108, 124, 107, 125, 141, 179, 153, 125, 107, 125, 141, 179,
+    153, 125, 107, 125, 141, 179, 153, 125, 140, 139, 182, 182, 152, 136, 152, 136,
+    153, 136, 139, 111, 136, 139, 111, 141, 111, 140, 92, 137, 138, 140, 152, 138,
+    139, 153, 74, 149, 92, 139, 107, 122, 152, 140, 179, 166, 182, 140, 227, 122,
+    197, 138, 153, 136, 167, 152, 152, 154, 154, 154, 154, 154, 154, 154, 154, 154,
+    154, 154, 154, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0
+    },
+    {
+    153, 185, 107, 139, 126, 154, 197, 185, 201, 154, 154, 154, 149, 154, 139, 154,
+    154, 154, 152, 139, 110, 122, 95, 79, 63, 31, 31, 153, 153, 153, 153, 140,
+    198, 140, 198, 168, 79, 124, 138, 94, 153, 111, 149, 107, 167, 154, 154, 139,
+    139, 139, 139, 139, 139, 125, 110, 94, 110, 95, 79, 125, 111, 110, 78, 110,
+    111, 111, 95, 94, 108, 123, 108, 125, 110, 94, 110, 95, 79, 125, 111, 110,
+    78, 110, 111, 111, 95, 94, 108, 123, 108, 121, 140, 61, 154, 155, 154, 139,
+    153, 139, 123, 123, 63, 153, 166, 183, 140, 136, 153, 154, 166, 183, 140, 136,
+    153, 154, 166, 183, 140, 136, 153, 154, 170, 153, 123, 123, 107, 121, 107, 121,
+    167, 151, 183, 140, 151, 183, 140, 140, 140, 154, 196, 196, 167, 154, 152, 167,
+    182, 182, 134, 149, 136, 153, 121, 136, 137, 169, 194, 166, 167, 154, 167, 137,
+    182, 107, 167, 91, 122, 107, 167, 154, 154, 154, 154, 154, 154, 154, 154, 154,
+    154, 154, 154, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0
+    },
+    {
+    153, 160, 107, 139, 126, 154, 197, 185, 201, 154, 154, 154, 134, 154, 139, 154,
+    154, 183, 152, 139, 154, 137, 95, 79, 63, 31, 31, 153, 153, 153, 153, 169,
+    198, 169, 198, 168, 79, 224, 167, 122, 153, 111, 149, 92, 167, 154, 154, 139,
+    139, 139, 139, 139, 139, 125, 110, 124, 110, 95, 94, 125, 111, 111, 79, 125,
+    126, 111, 111, 79, 108, 123, 93, 125, 110, 124, 110, 95, 94, 125, 111, 111,
+    79, 125, 126, 111, 111, 79, 108, 123, 93, 121, 140, 61, 154, 170, 154, 139,
+    153, 139, 123, 123, 63, 124, 166, 183, 140, 136, 153, 154, 166, 183, 140, 136,
+    153, 154, 166, 183, 140, 136, 153, 154, 170, 153, 138, 138, 122, 121, 122, 121,
+    167, 151, 183, 140, 151, 183, 140, 140, 140, 154, 196, 167, 167, 154, 152, 167,
+    182, 182, 134, 149, 136, 153, 121, 136, 122, 169, 208, 166, 167, 154, 152, 167,
+    182, 107, 167, 91, 107, 107, 167, 154, 154, 154, 154, 154, 154, 154, 154, 154,
+    154, 154, 154, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0
+    },
+};
+
+static const stbv_u8 stb_hevc_h264_cabac_tables[1343] = {
+    9, 8, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 5,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    128, 128, 128, 128, 128, 128, 123, 123, 116, 116, 111, 111, 105, 105, 100, 100,
+    95, 95, 90, 90, 85, 85, 81, 81, 77, 77, 73, 73, 69, 69, 66, 66,
+    62, 62, 59, 59, 56, 56, 53, 53, 51, 51, 48, 48, 46, 46, 43, 43,
+    41, 41, 39, 39, 37, 37, 35, 35, 33, 33, 32, 32, 30, 30, 29, 29,
+    27, 27, 26, 26, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20, 19, 19,
+    18, 18, 17, 17, 16, 16, 15, 15, 14, 14, 14, 14, 13, 13, 12, 12,
+    12, 12, 11, 11, 11, 11, 10, 10, 10, 10, 9, 9, 9, 9, 8, 8,
+    8, 8, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 2, 2,
+    176, 176, 167, 167, 158, 158, 150, 150, 142, 142, 135, 135, 128, 128, 122, 122,
+    116, 116, 110, 110, 104, 104, 99, 99, 94, 94, 89, 89, 85, 85, 80, 80,
+    76, 76, 72, 72, 69, 69, 65, 65, 62, 62, 59, 59, 56, 56, 53, 53,
+    50, 50, 48, 48, 45, 45, 43, 43, 41, 41, 39, 39, 37, 37, 35, 35,
+    33, 33, 31, 31, 30, 30, 28, 28, 27, 27, 26, 26, 24, 24, 23, 23,
+    22, 22, 21, 21, 20, 20, 19, 19, 18, 18, 17, 17, 16, 16, 15, 15,
+    14, 14, 14, 14, 13, 13, 12, 12, 12, 12, 11, 11, 11, 11, 10, 10,
+    9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 2, 2,
+    208, 208, 197, 197, 187, 187, 178, 178, 169, 169, 160, 160, 152, 152, 144, 144,
+    137, 137, 130, 130, 123, 123, 117, 117, 111, 111, 105, 105, 100, 100, 95, 95,
+    90, 90, 86, 86, 81, 81, 77, 77, 73, 73, 69, 69, 66, 66, 63, 63,
+    59, 59, 56, 56, 54, 54, 51, 51, 48, 48, 46, 46, 43, 43, 41, 41,
+    39, 39, 37, 37, 35, 35, 33, 33, 32, 32, 30, 30, 29, 29, 27, 27,
+    26, 26, 25, 25, 23, 23, 22, 22, 21, 21, 20, 20, 19, 19, 18, 18,
+    17, 17, 16, 16, 15, 15, 15, 15, 14, 14, 13, 13, 12, 12, 12, 12,
+    11, 11, 11, 11, 10, 10, 10, 10, 9, 9, 9, 9, 8, 8, 2, 2,
+    240, 240, 227, 227, 216, 216, 205, 205, 195, 195, 185, 185, 175, 175, 166, 166,
+    158, 158, 150, 150, 142, 142, 135, 135, 128, 128, 122, 122, 116, 116, 110, 110,
+    104, 104, 99, 99, 94, 94, 89, 89, 85, 85, 80, 80, 76, 76, 72, 72,
+    69, 69, 65, 65, 62, 62, 59, 59, 56, 56, 53, 53, 50, 50, 48, 48,
+    45, 45, 43, 43, 41, 41, 39, 39, 37, 37, 35, 35, 33, 33, 31, 31,
+    30, 30, 28, 28, 27, 27, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21,
+    20, 20, 19, 19, 18, 18, 17, 17, 16, 16, 15, 15, 14, 14, 14, 14,
+    13, 13, 12, 12, 12, 12, 11, 11, 11, 11, 10, 10, 9, 9, 2, 2,
+    127, 126, 77, 76, 77, 76, 75, 74, 75, 74, 75, 74, 73, 72, 73, 72,
+    73, 72, 71, 70, 71, 70, 71, 70, 69, 68, 69, 68, 67, 66, 67, 66,
+    67, 66, 65, 64, 65, 64, 63, 62, 61, 60, 61, 60, 61, 60, 59, 58,
+    59, 58, 57, 56, 55, 54, 55, 54, 53, 52, 53, 52, 51, 50, 49, 48,
+    49, 48, 47, 46, 45, 44, 45, 44, 43, 42, 43, 42, 39, 38, 39, 38,
+    37, 36, 37, 36, 33, 32, 33, 32, 31, 30, 31, 30, 27, 26, 27, 26,
+    25, 24, 23, 22, 23, 22, 19, 18, 19, 18, 17, 16, 15, 14, 13, 12,
+    11, 10, 9, 8, 9, 8, 5, 4, 5, 4, 3, 2, 1, 0, 0, 1,
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+    66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+    82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+    98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113,
+    114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 124, 125, 126, 127,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8
+};
+
+static const stbv_u8 stb_hevc_scan_1x1[1] = {
+    0
+};
+static const stbv_u8 stb_hevc_horiz_scan2x2_x[4] = {
+    0, 1, 0, 1
+};
+static const stbv_u8 stb_hevc_horiz_scan2x2_y[4] = {
+    0, 0, 1, 1
+};
+static const stbv_u8 stb_hevc_horiz_scan4x4_x[16] = {
+    0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3
+};
+static const stbv_u8 stb_hevc_horiz_scan4x4_y[16] = {
+    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3
+};
+static const stbv_u8 stb_hevc_horiz_scan8x8_inv[8][8] = {
+    { 0, 1, 2, 3, 16, 17, 18, 19 },
+    { 4, 5, 6, 7, 20, 21, 22, 23 },
+    { 8, 9, 10, 11, 24, 25, 26, 27 },
+    { 12, 13, 14, 15, 28, 29, 30, 31 },
+    { 32, 33, 34, 35, 48, 49, 50, 51 },
+    { 36, 37, 38, 39, 52, 53, 54, 55 },
+    { 40, 41, 42, 43, 56, 57, 58, 59 },
+    { 44, 45, 46, 47, 60, 61, 62, 63 },
+};
+static const stbv_u8 stb_hevc_diag_scan2x2_x[4] = {
+    0, 0, 1, 1
+};
+static const stbv_u8 stb_hevc_diag_scan2x2_y[4] = {
+    0, 1, 0, 1
+};
+static const stbv_u8 stb_hevc_diag_scan2x2_inv[2][2] = {
+    { 0, 2 },
+    { 1, 3 },
+};
+static const stbv_u8 stb_hevc_diag_scan4x4_inv[4][4] = {
+    { 0, 2, 5, 9 },
+    { 1, 4, 8, 12 },
+    { 3, 7, 11, 14 },
+    { 6, 10, 13, 15 },
+};
+static const stbv_u8 stb_hevc_diag_scan8x8_inv[8][8] = {
+    { 0, 2, 5, 9, 14, 20, 27, 35 },
+    { 1, 4, 8, 13, 19, 26, 34, 42 },
+    { 3, 7, 12, 18, 25, 33, 41, 48 },
+    { 6, 11, 17, 24, 32, 40, 47, 53 },
+    { 10, 16, 23, 31, 39, 46, 52, 57 },
+    { 15, 22, 30, 38, 45, 51, 56, 60 },
+    { 21, 29, 37, 44, 50, 55, 59, 62 },
+    { 28, 36, 43, 49, 54, 58, 61, 63 },
+};
+
+static const stbv_u8 stb_hevc_diag_scan4x4_x[16] = {
+    0, 0, 1, 0, 1, 2, 0, 1, 2, 3, 1, 2, 3, 2, 3, 3
+};
+static const stbv_u8 stb_hevc_diag_scan4x4_y[16] = {
+    0, 1, 0, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 3, 2, 3
+};
+static const stbv_u8 stb_hevc_diag_scan8x8_x[64] = {
+    0, 0, 1, 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 4, 0,
+    1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3,
+    4, 5, 6, 7, 1, 2, 3, 4, 5, 6, 7, 2, 3, 4, 5, 6,
+    7, 3, 4, 5, 6, 7, 4, 5, 6, 7, 5, 6, 7, 6, 7, 7
+};
+static const stbv_u8 stb_hevc_diag_scan8x8_y[64] = {
+    0, 1, 0, 2, 1, 0, 3, 2, 1, 0, 4, 3, 2, 1, 0, 5,
+    4, 3, 2, 1, 0, 6, 5, 4, 3, 2, 1, 0, 7, 6, 5, 4,
+    3, 2, 1, 0, 7, 6, 5, 4, 3, 2, 1, 7, 6, 5, 4, 3,
+    2, 7, 6, 5, 4, 3, 7, 6, 5, 4, 7, 6, 5, 7, 6, 7
+};
+
+static const stbv_u8 stb_hevc_ctx_idx_map[3][5 * 16] = {
+    {
+    0, 2, 1, 6, 3, 4, 7, 6, 4, 5, 7, 8, 5, 8, 8, 8,
+    1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 1, 2, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 0, 0, 0,
+    2, 2, 1, 2, 1, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+    },
+    {
+    0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8,
+    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+    },
+    {
+    0, 2, 6, 7, 1, 3, 6, 7, 4, 4, 8, 8, 5, 5, 8, 8,
+    1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,
+    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+    },
+};
+
+static const stbv_i8 stb_hevc_transform[32][32] = {
+    { 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64 },
+    { 90, 90, 88, 85, 82, 78, 73, 67, 61, 54, 46, 38, 31, 22, 13, 4, -4, -13, -22, -31, -38, -46, -54, -61, -67, -73, -78, -82, -85, -88, -90, -90 },
+    { 90, 87, 80, 70, 57, 43, 25, 9, -9, -25, -43, -57, -70, -80, -87, -90, -90, -87, -80, -70, -57, -43, -25, -9, 9, 25, 43, 57, 70, 80, 87, 90 },
+    { 90, 82, 67, 46, 22, -4, -31, -54, -73, -85, -90, -88, -78, -61, -38, -13, 13, 38, 61, 78, 88, 90, 85, 73, 54, 31, 4, -22, -46, -67, -82, -90 },
+    { 89, 75, 50, 18, -18, -50, -75, -89, -89, -75, -50, -18, 18, 50, 75, 89, 89, 75, 50, 18, -18, -50, -75, -89, -89, -75, -50, -18, 18, 50, 75, 89 },
+    { 88, 67, 31, -13, -54, -82, -90, -78, -46, -4, 38, 73, 90, 85, 61, 22, -22, -61, -85, -90, -73, -38, 4, 46, 78, 90, 82, 54, 13, -31, -67, -88 },
+    { 87, 57, 9, -43, -80, -90, -70, -25, 25, 70, 90, 80, 43, -9, -57, -87, -87, -57, -9, 43, 80, 90, 70, 25, -25, -70, -90, -80, -43, 9, 57, 87 },
+    { 85, 46, -13, -67, -90, -73, -22, 38, 82, 88, 54, -4, -61, -90, -78, -31, 31, 78, 90, 61, 4, -54, -88, -82, -38, 22, 73, 90, 67, 13, -46, -85 },
+    { 83, 36, -36, -83, -83, -36, 36, 83, 83, 36, -36, -83, -83, -36, 36, 83, 83, 36, -36, -83, -83, -36, 36, 83, 83, 36, -36, -83, -83, -36, 36, 83 },
+    { 82, 22, -54, -90, -61, 13, 78, 85, 31, -46, -90, -67, 4, 73, 88, 38, -38, -88, -73, -4, 67, 90, 46, -31, -85, -78, -13, 61, 90, 54, -22, -82 },
+    { 80, 9, -70, -87, -25, 57, 90, 43, -43, -90, -57, 25, 87, 70, -9, -80, -80, -9, 70, 87, 25, -57, -90, -43, 43, 90, 57, -25, -87, -70, 9, 80 },
+    { 78, -4, -82, -73, 13, 85, 67, -22, -88, -61, 31, 90, 54, -38, -90, -46, 46, 90, 38, -54, -90, -31, 61, 88, 22, -67, -85, -13, 73, 82, 4, -78 },
+    { 75, -18, -89, -50, 50, 89, 18, -75, -75, 18, 89, 50, -50, -89, -18, 75, 75, -18, -89, -50, 50, 89, 18, -75, -75, 18, 89, 50, -50, -89, -18, 75 },
+    { 73, -31, -90, -22, 78, 67, -38, -90, -13, 82, 61, -46, -88, -4, 85, 54, -54, -85, 4, 88, 46, -61, -82, 13, 90, 38, -67, -78, 22, 90, 31, -73 },
+    { 70, -43, -87, 9, 90, 25, -80, -57, 57, 80, -25, -90, -9, 87, 43, -70, -70, 43, 87, -9, -90, -25, 80, 57, -57, -80, 25, 90, 9, -87, -43, 70 },
+    { 67, -54, -78, 38, 85, -22, -90, 4, 90, 13, -88, -31, 82, 46, -73, -61, 61, 73, -46, -82, 31, 88, -13, -90, -4, 90, 22, -85, -38, 78, 54, -67 },
+    { 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64, 64, -64, -64, 64 },
+    { 61, -73, -46, 82, 31, -88, -13, 90, -4, -90, 22, 85, -38, -78, 54, 67, -67, -54, 78, 38, -85, -22, 90, 4, -90, 13, 88, -31, -82, 46, 73, -61 },
+    { 57, -80, -25, 90, -9, -87, 43, 70, -70, -43, 87, 9, -90, 25, 80, -57, -57, 80, 25, -90, 9, 87, -43, -70, 70, 43, -87, -9, 90, -25, -80, 57 },
+    { 54, -85, -4, 88, -46, -61, 82, 13, -90, 38, 67, -78, -22, 90, -31, -73, 73, 31, -90, 22, 78, -67, -38, 90, -13, -82, 61, 46, -88, 4, 85, -54 },
+    { 50, -89, 18, 75, -75, -18, 89, -50, -50, 89, -18, -75, 75, 18, -89, 50, 50, -89, 18, 75, -75, -18, 89, -50, -50, 89, -18, -75, 75, 18, -89, 50 },
+    { 46, -90, 38, 54, -90, 31, 61, -88, 22, 67, -85, 13, 73, -82, 4, 78, -78, -4, 82, -73, -13, 85, -67, -22, 88, -61, -31, 90, -54, -38, 90, -46 },
+    { 43, -90, 57, 25, -87, 70, 9, -80, 80, -9, -70, 87, -25, -57, 90, -43, -43, 90, -57, -25, 87, -70, -9, 80, -80, 9, 70, -87, 25, 57, -90, 43 },
+    { 38, -88, 73, -4, -67, 90, -46, -31, 85, -78, 13, 61, -90, 54, 22, -82, 82, -22, -54, 90, -61, -13, 78, -85, 31, 46, -90, 67, 4, -73, 88, -38 },
+    { 36, -83, 83, -36, -36, 83, -83, 36, 36, -83, 83, -36, -36, 83, -83, 36, 36, -83, 83, -36, -36, 83, -83, 36, 36, -83, 83, -36, -36, 83, -83, 36 },
+    { 31, -78, 90, -61, 4, 54, -88, 82, -38, -22, 73, -90, 67, -13, -46, 85, -85, 46, 13, -67, 90, -73, 22, 38, -82, 88, -54, -4, 61, -90, 78, -31 },
+    { 25, -70, 90, -80, 43, 9, -57, 87, -87, 57, -9, -43, 80, -90, 70, -25, -25, 70, -90, 80, -43, -9, 57, -87, 87, -57, 9, 43, -80, 90, -70, 25 },
+    { 22, -61, 85, -90, 73, -38, -4, 46, -78, 90, -82, 54, -13, -31, 67, -88, 88, -67, 31, 13, -54, 82, -90, 78, -46, 4, 38, -73, 90, -85, 61, -22 },
+    { 18, -50, 75, -89, 89, -75, 50, -18, -18, 50, -75, 89, -89, 75, -50, 18, 18, -50, 75, -89, 89, -75, 50, -18, -18, 50, -75, 89, -89, 75, -50, 18 },
+    { 13, -38, 61, -78, 88, -90, 85, -73, 54, -31, 4, 22, -46, 67, -82, 90, -90, 82, -67, 46, -22, -4, 31, -54, 73, -85, 90, -88, 78, -61, 38, -13 },
+    { 9, -25, 43, -57, 70, -80, 87, -90, 90, -87, 80, -70, 57, -43, 25, -9, -9, 25, -43, 57, -70, 80, -87, 90, -90, 87, -80, 70, -57, 43, -25, 9 },
+    { 4, -13, 22, -31, 38, -46, 54, -61, 67, -73, 78, -82, 85, -88, 90, -90, 90, -90, 88, -85, 82, -78, 73, -67, 61, -54, 46, -38, 31, -22, 13, -4 },
+};
+
+static const stbv_u8 stb_hevc_default_scaling_list_intra[64] = {
+    16, 16, 16, 16, 17, 18, 21, 24, 16, 16, 16, 16, 17, 19, 22, 25,
+    16, 16, 17, 18, 20, 22, 25, 29, 16, 16, 18, 21, 24, 27, 31, 36,
+    17, 17, 20, 24, 30, 35, 41, 47, 18, 19, 22, 27, 35, 44, 54, 65,
+    21, 22, 25, 31, 41, 54, 70, 88, 24, 25, 29, 36, 47, 65, 88, 115
+};
+static const stbv_u8 stb_hevc_default_scaling_list_inter[64] = {
+    16, 16, 16, 16, 17, 18, 20, 24, 16, 16, 16, 17, 18, 20, 24, 25,
+    16, 16, 17, 18, 20, 24, 25, 28, 16, 17, 18, 20, 24, 25, 28, 33,
+    17, 18, 20, 24, 25, 28, 33, 41, 18, 20, 24, 25, 28, 33, 41, 54,
+    20, 24, 25, 28, 33, 41, 54, 71, 24, 25, 28, 33, 41, 54, 71, 91
+};
+
+static const stbv_u8 stb_hevc_tctable[54] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3,
+    3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 13,
+    14, 16, 18, 20, 22, 24
+};
+static const stbv_u8 stb_hevc_betatable[52] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24,
+    26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56,
+    58, 60, 62, 64
+};
+
+#endif /* STB_HEVC_TABLES_H */
+
+#define STB_HEVC_CTX_COUNT 179
+#define STB_HEVC_CABAC_BITS 16
+#define STB_HEVC_CABAC_MASK 0xFFFF
+
+/* Context index offsets (same order as the H.265 syntax). */
+enum {
+    STB_HEVC_SAO_MERGE_FLAG_OFFSET = 0,
+    STB_HEVC_SAO_TYPE_IDX_OFFSET = 1,
+    STB_HEVC_SPLIT_CODING_UNIT_FLAG_OFFSET = 2,
+    STB_HEVC_CU_TRANSQUANT_BYPASS_FLAG_OFFSET = 5,
+    STB_HEVC_SKIP_FLAG_OFFSET = 6,
+    STB_HEVC_CU_QP_DELTA_OFFSET = 9,
+    STB_HEVC_PRED_MODE_FLAG_OFFSET = 12,
+    STB_HEVC_PART_MODE_OFFSET = 13,
+    STB_HEVC_PREV_INTRA_LUMA_PRED_FLAG_OFFSET = 17,
+    STB_HEVC_INTRA_CHROMA_PRED_MODE_OFFSET = 18,
+    STB_HEVC_MERGE_FLAG_OFFSET = 20,
+    STB_HEVC_MERGE_IDX_OFFSET = 21,
+    STB_HEVC_INTER_PRED_IDC_OFFSET = 22,
+    STB_HEVC_REF_IDX_L0_OFFSET = 27,
+    STB_HEVC_REF_IDX_L1_OFFSET = 29,
+    STB_HEVC_ABS_MVD_GREATER0_FLAG_OFFSET = 31,
+    STB_HEVC_ABS_MVD_GREATER1_FLAG_OFFSET = 33,
+    STB_HEVC_MVP_LX_FLAG_OFFSET = 35,
+    STB_HEVC_NO_RESIDUAL_DATA_FLAG_OFFSET = 36,
+    STB_HEVC_SPLIT_TRANSFORM_FLAG_OFFSET = 37,
+    STB_HEVC_CBF_LUMA_OFFSET = 40,
+    STB_HEVC_CBF_CB_CR_OFFSET = 42,
+    STB_HEVC_TRANSFORM_SKIP_FLAG_OFFSET = 47,
+    STB_HEVC_EXPLICIT_RDPCM_FLAG_OFFSET = 49,
+    STB_HEVC_EXPLICIT_RDPCM_DIR_FLAG_OFFSET = 51,
+    STB_HEVC_LAST_SIG_COEFF_X_PREFIX_OFFSET = 53,
+    STB_HEVC_LAST_SIG_COEFF_Y_PREFIX_OFFSET = 71,
+    STB_HEVC_SIGNIFICANT_COEFF_GROUP_FLAG_OFFSET = 89,
+    STB_HEVC_SIGNIFICANT_COEFF_FLAG_OFFSET = 93,
+    STB_HEVC_COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET = 137,
+    STB_HEVC_COEFF_ABS_LEVEL_GREATER2_FLAG_OFFSET = 161,
+    STB_HEVC_LOG2_RES_SCALE_ABS_OFFSET = 167,
+    STB_HEVC_RES_SCALE_SIGN_FLAG_OFFSET = 175,
+    STB_HEVC_CU_CHROMA_QP_OFFSET_FLAG_OFFSET = 177,
+    STB_HEVC_CU_CHROMA_QP_OFFSET_IDX_OFFSET = 178
+};
+
+struct stb_hevc_cabac {
+    stbv_i32 low;
+    stbv_i32 range;
+    const stbv_u8 *bytestream;
+    const stbv_u8 *bytestream_start;
+    const stbv_u8 *bytestream_end;
+};
+
+static void stb_hevc_cabac_refill(struct stb_hevc_cabac *c)
+{
+    c->low += ((stbv_i32)c->bytestream[0] << 9) +
+              ((stbv_i32)c->bytestream[1] << 1);
+    c->low -= STB_HEVC_CABAC_MASK;
+    if (c->bytestream < c->bytestream_end)
+        c->bytestream += 2;
+}
+
+static void stb_hevc_cabac_refill2(struct stb_hevc_cabac *c)
+{
+    const stbv_u8 *tbl = stb_hevc_h264_cabac_tables;
+    stbv_u32 x;
+    int i;
+    x = (stbv_u32)c->low ^ ((stbv_u32)c->low - 1U);
+    i = 7 - (int)tbl[x >> (STB_HEVC_CABAC_BITS - 1)];
+    x = (stbv_u32)(-STB_HEVC_CABAC_MASK);
+    x += ((stbv_u32)c->bytestream[0] << 9) +
+         ((stbv_u32)c->bytestream[1] << 1);
+    c->low += (stbv_i32)(x << i);
+    if (c->bytestream < c->bytestream_end)
+        c->bytestream += 2;
+}
+
+static int stb_hevc_cabac_init(struct stb_hevc_cabac *c,
+                               const stbv_u8 *buf, size_t size)
+{
+    c->bytestream_start = c->bytestream = buf;
+    c->bytestream_end = buf + size;
+    c->low = ((stbv_i32)buf[0] << 18) + ((stbv_i32)buf[1] << 10);
+    c->bytestream += 2;
+    if (((stbv_u64)(size_t)c->bytestream & 1) == 0) {
+        c->low += (1 << 9);
+    } else {
+        c->low += ((stbv_i32)(*c->bytestream++) << 2) + 2;
+    }
+    c->range = 0x1FE;
+    if ((c->range << (STB_HEVC_CABAC_BITS + 1)) < c->low)
+        return -1;
+    return 0;
+}
+
+static int stb_hevc_cabac_get(struct stb_hevc_cabac *c, stbv_u8 *state)
+{
+    const stbv_u8 *tbl = stb_hevc_h264_cabac_tables;
+    int s = *state;
+    int RangeLPS = (int)tbl[512 + 2 * (c->range & 0xC0) + s];
+    int lps_mask;
+    int bit;
+    int shift;
+
+    c->range -= RangeLPS;
+    lps_mask = ((c->range << (STB_HEVC_CABAC_BITS + 1)) - c->low) >> 31;
+    c->low -= (c->range << (STB_HEVC_CABAC_BITS + 1)) & lps_mask;
+    c->range += (RangeLPS - c->range) & lps_mask;
+
+    s ^= lps_mask;
+    *state = tbl[1024 + 128 + s];
+    bit = s & 1;
+
+    shift = tbl[c->range];
+    c->range <<= shift;
+    c->low <<= shift;
+    if (!(c->low & STB_HEVC_CABAC_MASK))
+        stb_hevc_cabac_refill2(c);
+    return bit;
+}
+
+static int stb_hevc_cabac_bypass(struct stb_hevc_cabac *c)
+{
+    int range;
+    c->low += c->low;
+    if (!(c->low & STB_HEVC_CABAC_MASK))
+        stb_hevc_cabac_refill(c);
+    range = c->range << (STB_HEVC_CABAC_BITS + 1);
+    if (c->low < range)
+        return 0;
+    c->low -= range;
+    return 1;
+}
+
+static int stb_hevc_cabac_terminate(struct stb_hevc_cabac *c)
+{
+    c->range -= 2;
+    if (c->low < (c->range << (STB_HEVC_CABAC_BITS + 1))) {
+        int shift;
+        shift = (int)((stbv_u32)(c->range - 0x100) >> 31);
+        c->range <<= shift;
+        c->low <<= shift;
+        if (!(c->low & STB_HEVC_CABAC_MASK))
+            stb_hevc_cabac_refill(c);
+        return 0;
+    }
+    return (int)(c->bytestream - c->bytestream_start);
+}
+
+static int stb_hevc_cabac_bypass_bits(struct stb_hevc_cabac *c, int n)
+{
+    int v = 0;
+    while (n-- > 0)
+        v = (v << 1) | stb_hevc_cabac_bypass(c);
+    return v;
+}
+
+/* Context state handling. */
+struct stb_hevc_cabac_state {
+    stbv_u8 state[199];
+    stbv_u8 stat_coeff[4];
+};
+
+static void stb_hevc_cabac_init_states(struct stb_hevc_cabac_state *cs,
+                                       int slice_qp)
+{
+    int init_type = 0; /* I slice: 2 - HEVC_SLICE_I */
+    int qp = slice_qp;
+    int i;
+    if (qp < 0) qp = 0;
+    if (qp > 51) qp = 51;
+    for (i = 0; i < 199; i++) {
+        int init_value = stb_hevc_cabac_init_values[init_type][i];
+        int m = (init_value >> 4) * 5 - 45;
+        int n = ((init_value & 15) << 3) - 16;
+        int pre = 2 * (((m * qp) >> 4) + n) - 127;
+        pre ^= pre >> 31;
+        if (pre > 124)
+            pre = 124 + (pre & 1);
+        cs->state[i] = (stbv_u8)pre;
+    }
+    for (i = 0; i < 4; i++)
+        cs->stat_coeff[i] = 0;
+}
+
+#define STB_HEVC_GET_CABAC(lc, idx) \
+    stb_hevc_cabac_get(&(lc)->cabac, &(lc)->cabac_state.state[(idx)])
+
+#endif /* STB_HEVC_CABAC_H */
+
+/* ===== stb_hevc_ps.h ===== */
+/*
+ * stb_hevc_ps.h - HEVC VPS/SPS/PPS parsing for still pictures.
+ */
+#ifndef STB_HEVC_PS_H
+#define STB_HEVC_PS_H
+
+
+/* ===== stb_hevc_bits.h ===== */
+/*
+ * stb_hevc_bits.h - bit reader helpers for the HEVC still-image decoder.
+ *
+ * Uses the shared stb_av1_getbits raw-bit reader and adds Exp-Golomb
+ * helpers used by H.265 syntax.
+ */
+#ifndef STB_HEVC_BITS_H
+#define STB_HEVC_BITS_H
+
+static int stb_hevc_gb_u(struct stb_av1_getbits *gb, int n)
+{
+    if (n <= 0)
+        return 0;
+    if (n > 32) {
+        gb->error = 1;
+        return 0;
+    }
+    return (int)stb_av1_get_bits(gb, n);
+}
+
+static int stb_hevc_gb_ue(struct stb_av1_getbits *gb)
+{
+    int zeros = 0;
+    int v;
+    while (!stb_av1_get_bit(gb)) {
+        if (gb->error || zeros >= 31) {
+            gb->error = 1;
+            return 0;
+        }
+        zeros++;
+    }
+    if (zeros == 0)
+        return 0;
+    v = (int)stb_av1_get_bits(gb, zeros);
+    if (gb->error)
+        return 0;
+    /* Be conservative: syntax elements we consume fit in signed 31 bits. */
+    if (v > 0x7fffffff - ((1 << zeros) - 1)) {
+        gb->error = 1;
+        return 0;
+    }
+    return v + ((1 << zeros) - 1);
+}
+
+static int stb_hevc_gb_se(struct stb_av1_getbits *gb)
+{
+    int v = stb_hevc_gb_ue(gb);
+    if (v & 1)
+        return (v + 1) >> 1;
+    return -(v >> 1);
+}
+
+/* Consume zero bits until the next byte boundary; returns that byte offset. */
+static size_t stb_hevc_gb_align_byte(struct stb_av1_getbits *gb)
+{
+    unsigned int pos = stb_av1_get_bits_pos(gb);
+    unsigned int rem = pos & 7U;
+    if (rem) {
+        stb_av1_get_bits(gb, (int)(8U - rem));
+        pos += 8U - rem;
+    }
+    return (size_t)(pos >> 3);
+}
+
+#endif /* STB_HEVC_BITS_H */
+
+#define STB_HEVC_MAX_SHORT_TERM_RPS 64
+#define STB_HEVC_MAX_LONG_TERM_PICS 32
+#define STB_HEVC_MAX_TILES 64
+
+struct stb_hevc_scaling_list {
+    stbv_u8 sl[4][6][64];
+    stbv_u8 sl_dc[2][6];
+};
+
+struct stb_hevc_short_term_rps {
+    int num_negative_pics;
+    int num_positive_pics;
+    int num_delta_pocs;
+    int delta_poc[32];
+    stbv_u32 used;
+};
+
+struct stb_hevc_sps {
+    int id;
+    int vps_id;
+    int max_sub_layers;
+    int profile_idc;
+    int chroma_format_idc;
+    int separate_colour_plane_flag;
+    int width;
+    int height;
+    int conformance_window_flag;
+    int conf_left, conf_right, conf_top, conf_bottom;
+    int def_disp_window_flag;
+    int def_disp_left, def_disp_right, def_disp_top, def_disp_bottom;
+    int bit_depth;
+    int bit_depth_chroma;
+    int log2_max_poc_lsb;
+    int log2_min_cb_size;
+    int log2_diff_max_min_coding_block_size;
+    int log2_ctb_size;
+    int log2_min_tb_size;
+    int log2_diff_max_min_transform_block_size;
+    int log2_max_trafo_size;
+    int max_transform_hierarchy_depth_inter;
+    int max_transform_hierarchy_depth_intra;
+    int scaling_list_enabled;
+    struct stb_hevc_scaling_list scaling_list;
+    int amp_enabled;
+    int sao_enabled;
+    int pcm_enabled;
+    int pcm_loop_filter_disabled;
+    int pcm_bit_depth;
+    int pcm_bit_depth_chroma;
+    int pcm_log2_min;
+    int pcm_log2_max;
+    int nb_st_rps;
+    struct stb_hevc_short_term_rps st_rps[STB_HEVC_MAX_SHORT_TERM_RPS];
+    int long_term_ref_pics_present;
+    int temporal_mvp_enabled;
+    int strong_intra_smoothing_enabled;
+    int vui_present;
+    int video_signal_type_present_flag;
+    int video_full_range_flag;
+    int colour_description_present_flag;
+    int colour_primaries;
+    int transfer_characteristics;
+    int matrix_coeffs;
+    int range_extension;
+    int transform_skip_rotation_enabled;
+    int transform_skip_context_enabled;
+    int implicit_rdpcm_enabled;
+    int explicit_rdpcm_enabled;
+    int extended_precision_processing;
+    int intra_smoothing_disabled;
+    int high_precision_offsets_enabled;
+    int persistent_rice_adaptation_enabled;
+    int cabac_bypass_alignment_enabled;
+    int multilayer_extension;
+    int sps_3d_extension;
+    int scc_extension;
+    int curr_pic_ref_enabled;
+    int palette_mode_enabled;
+    int motion_vector_resolution_control_idc;
+    int intra_boundary_filtering_disabled;
+
+    /* derived */
+    int ctb_width;
+    int ctb_height;
+    int ctb_size;
+    int min_cb_width;
+    int min_cb_height;
+    int min_tb_width;
+    int min_tb_height;
+    int min_pu_width;
+    int min_pu_height;
+    int log2_min_pu_size;
+    int tb_mask;
+    int qp_bd_offset;
+    int hshift[3];
+    int vshift[3];
+};
+
+struct stb_hevc_pps {
+    int pps_id;
+    int sps_id;
+    int dependent_slice_segments_enabled_flag;
+    int output_flag_present_flag;
+    int num_extra_slice_header_bits;
+    int sign_data_hiding_flag;
+    int cabac_init_present_flag;
+    int num_ref_idx_l0_default_active;
+    int num_ref_idx_l1_default_active;
+    int pic_init_qp_minus26;
+    int constrained_intra_pred_flag;
+    int transform_skip_enabled_flag;
+    int cu_qp_delta_enabled_flag;
+    int diff_cu_qp_delta_depth;
+    int cb_qp_offset;
+    int cr_qp_offset;
+    int pic_slice_level_chroma_qp_offsets_present_flag;
+    int weighted_pred_flag;
+    int weighted_bipred_flag;
+    int transquant_bypass_enable_flag;
+    int tiles_enabled_flag;
+    int entropy_coding_sync_enabled_flag;
+    int num_tile_columns;
+    int num_tile_rows;
+    int uniform_spacing_flag;
+    int loop_filter_across_tiles_enabled_flag;
+    int column_width[STB_HEVC_MAX_TILES];
+    int row_height[STB_HEVC_MAX_TILES];
+    int seq_loop_filter_across_slices_enabled_flag;
+    int deblocking_filter_control_present_flag;
+    int deblocking_filter_override_enabled_flag;
+    int disable_dbf;
+    int beta_offset;
+    int tc_offset;
+    int scaling_list_data_present_flag;
+    struct stb_hevc_scaling_list scaling_list;
+    int lists_modification_present_flag;
+    int log2_parallel_merge_level;
+    int slice_header_extension_present_flag;
+    int pps_extension_present_flag;
+    int pps_range_extensions_flag;
+    int pps_multilayer_extension_flag;
+    int pps_3d_extension_flag;
+    int pps_scc_extension_flag;
+    int log2_max_transform_skip_block_size;
+    int cross_component_prediction_enabled_flag;
+    int chroma_qp_offset_list_enabled_flag;
+    int diff_cu_chroma_qp_offset_depth;
+    int chroma_qp_offset_list_len_minus1;
+    int cb_qp_offset_list[6];
+    int cr_qp_offset_list[6];
+    int log2_sao_offset_scale_luma;
+    int log2_sao_offset_scale_chroma;
+    int pps_slice_act_qp_offsets_present_flag;
+    int pps_curr_pic_ref_enabled_flag;
+    int residual_adaptive_colour_transform_enabled_flag;
+
+    /* derived tile mapping */
+    int mapping_ready;
+    int *ctb_addr_rs_to_ts;
+    int *ctb_addr_ts_to_rs;
+    int *tile_id;
+    int *col_idxX;
+};
+
+static void stb_hevc_set_default_scaling_list(struct stb_hevc_scaling_list *sl)
+{
+    int matrix_id;
+    int i;
+    for (matrix_id = 0; matrix_id < 6; matrix_id++) {
+        for (i = 0; i < 16; i++)
+            sl->sl[0][matrix_id][i] = 16;
+        sl->sl_dc[0][matrix_id] = 16;
+        sl->sl_dc[1][matrix_id] = 16;
+    }
+    for (i = 0; i < 3; i++) {
+        int m;
+        for (m = 0; m < 6; m++) {
+            const stbv_u8 *src = (m < 3) ? stb_hevc_default_scaling_list_intra
+                                         : stb_hevc_default_scaling_list_inter;
+            int j;
+            for (j = 0; j < 64; j++)
+                sl->sl[i + 1][m][j] = src[j];
+        }
+    }
+    /* matrix ids 0..2 intra, 3..5 inter for sizes 1..3 already copied. */
+    for (i = 0; i < 2; i++) {
+        int m;
+        for (m = 0; m < 6; m++)
+            sl->sl_dc[i][m] = 16;
+    }
+}
+
+static int stb_hevc_parse_scaling_list_data(struct stb_av1_getbits *gb,
+                                            struct stb_hevc_scaling_list *sl,
+                                            int chroma_format_idc)
+{
+    int size_id, matrix_id, i;
+    for (size_id = 0; size_id < 4; size_id++) {
+        for (matrix_id = 0; matrix_id < 6;
+             matrix_id += (size_id == 3) ? 3 : 1) {
+            int pred_mode = (int)stb_av1_get_bit(gb);
+            if (!pred_mode) {
+                unsigned int delta = (unsigned int)stb_hevc_gb_ue(gb);
+                if (gb->error)
+                    return -1;
+                if (delta) {
+                    delta *= (unsigned int)((size_id == 3) ? 3 : 1);
+                    if ((unsigned int)matrix_id < delta)
+                        return -1;
+                    {
+                        int len = size_id > 0 ? 64 : 16;
+                        int srcm = matrix_id - (int)delta;
+                        for (i = 0; i < len; i++)
+                            sl->sl[size_id][matrix_id][i] =
+                                sl->sl[size_id][srcm][i];
+                        if (size_id > 1)
+                            sl->sl_dc[size_id - 2][matrix_id] =
+                                sl->sl_dc[size_id - 2][srcm];
+                    }
+                }
+            } else {
+                int next_coef = 8;
+                int coef_num = 1 << (4 + (size_id << 1));
+                if (coef_num > 64)
+                    coef_num = 64;
+                if (size_id > 1) {
+                    int v = stb_hevc_gb_se(gb);
+                    if (gb->error || v < -7 || v > 247)
+                        return -1;
+                    sl->sl_dc[size_id - 2][matrix_id] = (stbv_u8)(v + 8);
+                    next_coef = v + 8;
+                }
+                for (i = 0; i < coef_num; i++) {
+                    int pos;
+                    int delta_coef = stb_hevc_gb_se(gb);
+                    if (gb->error)
+                        return -1;
+                    if (size_id == 0)
+                        pos = 4 * stb_hevc_diag_scan4x4_y[i] +
+                              stb_hevc_diag_scan4x4_x[i];
+                    else
+                        pos = 8 * stb_hevc_diag_scan8x8_y[i] +
+                              stb_hevc_diag_scan8x8_x[i];
+                    next_coef = (next_coef + 256 + delta_coef) % 256;
+                    sl->sl[size_id][matrix_id][pos] = (stbv_u8)next_coef;
+                }
+            }
+        }
+    }
+    if (chroma_format_idc == 3) {
+        for (i = 0; i < 64; i++) {
+            sl->sl[3][1][i] = sl->sl[2][1][i];
+            sl->sl[3][2][i] = sl->sl[2][2][i];
+            sl->sl[3][4][i] = sl->sl[2][4][i];
+            sl->sl[3][5][i] = sl->sl[2][5][i];
+        }
+        sl->sl_dc[1][1] = sl->sl_dc[0][1];
+        sl->sl_dc[1][2] = sl->sl_dc[0][2];
+        sl->sl_dc[1][4] = sl->sl_dc[0][4];
+        sl->sl_dc[1][5] = sl->sl_dc[0][5];
+    }
+    return gb->error ? -1 : 0;
+}
+
+static int stb_hevc_skip_short_term_rps(struct stb_av1_getbits *gb,
+                                        struct stb_hevc_sps *sps, int idx,
+                                        int is_slice_header)
+{
+    struct stb_hevc_short_term_rps *rps = &sps->st_rps[idx];
+    int rps_predict = 0;
+    int i;
+    int k = 0;
+    int k0 = 0;
+    stbv_u8 used[32];
+    int delta_rps;
+    int delta_rps_sign;
+    int abs_delta_rps;
+
+    for (i = 0; i < 32; i++)
+        used[i] = 0;
+    rps->used = 0;
+    rps->num_negative_pics = 0;
+    rps->num_positive_pics = 0;
+    rps->num_delta_pocs = 0;
+
+    if (idx > 0)
+        rps_predict = (int)stb_av1_get_bit(gb);
+    if (rps_predict) {
+        struct stb_hevc_short_term_rps *ridx = &sps->st_rps[idx - 1];
+        int delta_idx = 0;
+        if (is_slice_header) {
+            delta_idx = stb_hevc_gb_ue(gb) + 1;
+            if (gb->error || delta_idx > sps->nb_st_rps)
+                return -1;
+            ridx = &sps->st_rps[sps->nb_st_rps - delta_idx];
+        }
+        rps->used = 0;
+        delta_rps_sign = (int)stb_av1_get_bit(gb);
+        abs_delta_rps = stb_hevc_gb_ue(gb) + 1;
+        if (gb->error || abs_delta_rps > 32768)
+            return -1;
+        delta_rps = (1 - (delta_rps_sign << 1)) * abs_delta_rps;
+        for (i = 0; i <= ridx->num_delta_pocs; i++) {
+            int u = (int)stb_av1_get_bit(gb);
+            int use_delta = 0;
+            if (!u)
+                use_delta = (int)stb_av1_get_bit(gb);
+            if (u || use_delta) {
+                int delta_poc;
+                if (i < ridx->num_delta_pocs)
+                    delta_poc = delta_rps + ridx->delta_poc[i];
+                else
+                    delta_poc = delta_rps;
+                if (k >= 32)
+                    return -1;
+                rps->delta_poc[k] = delta_poc;
+                used[k] = (stbv_u8)u;
+                if (delta_poc < 0)
+                    k0++;
+                k++;
+            }
+        }
+        rps->num_delta_pocs = k;
+        rps->num_negative_pics = k0;
+        rps->num_positive_pics = k - k0;
+        for (i = 0; i < k; i++) {
+            if (used[i])
+                rps->used |= ((stbv_u32)1) << i;
+        }
+    } else {
+        int nb_negative = stb_hevc_gb_ue(gb);
+        int nb_positive = stb_hevc_gb_ue(gb);
+        if (gb->error || nb_negative >= 16 || nb_positive >= 16)
+            return -1;
+        rps->num_negative_pics = nb_negative;
+        rps->num_positive_pics = nb_positive;
+        rps->num_delta_pocs = nb_negative + nb_positive;
+        for (i = 0; i < rps->num_delta_pocs; i++) {
+            int delta_poc = stb_hevc_gb_ue(gb) + 1;
+            int u = (int)stb_av1_get_bit(gb);
+            if (gb->error || delta_poc < 1 || delta_poc > 32768)
+                return -1;
+            (void)delta_poc;
+            if (u)
+                rps->used |= ((stbv_u32)1) << i;
+        }
+    }
+    return gb->error ? -1 : 0;
+}
+
+static void stb_hevc_skip_profile_tier_level_profile(struct stb_av1_getbits *gb)
+{
+    int i;
+    int profile_space = (int)stb_av1_get_bits(gb, 2);
+    int profile_idc;
+    int compat[32];
+    (void)profile_space;
+    stb_av1_get_bit(gb); /* tier_flag */
+    profile_idc = (int)stb_av1_get_bits(gb, 5);
+    for (i = 0; i < 32; i++) {
+        compat[i] = (int)stb_av1_get_bit(gb);
+        if (profile_idc == 0 && i > 0 && compat[i])
+            profile_idc = i;
+    }
+    stb_av1_get_bit(gb); /* progressive_source_flag */
+    stb_av1_get_bit(gb); /* interlaced_source_flag */
+    stb_av1_get_bit(gb); /* non_packed_constraint_flag */
+    stb_av1_get_bit(gb); /* frame_only_constraint_flag */
+
+    {
+        int check4_10 = (profile_idc == 4 || compat[4] ||
+                         profile_idc == 5 || compat[5] ||
+                         profile_idc == 6 || compat[6] ||
+                         profile_idc == 7 || compat[7] ||
+                         profile_idc == 8 || compat[8] ||
+                         profile_idc == 9 || compat[9] ||
+                         profile_idc == 10 || compat[10]);
+        int check2 = (profile_idc == 2 || compat[2]);
+        if (check4_10) {
+            int j;
+            for (j = 0; j < 9; j++)
+                stb_av1_get_bit(gb);
+            if (profile_idc == 5 || compat[5] ||
+                profile_idc == 9 || compat[9] ||
+                profile_idc == 10 || compat[10]) {
+                stb_av1_get_bit(gb);
+                stb_av1_get_bits(gb, 32);
+                stb_av1_get_bit(gb);
+            } else {
+                stb_av1_get_bits(gb, 32);
+                stb_av1_get_bits(gb, 2);
+            }
+        } else if (check2) {
+            stb_av1_get_bits(gb, 7);
+            stb_av1_get_bit(gb);
+            stb_av1_get_bits(gb, 32);
+            stb_av1_get_bits(gb, 3);
+        } else {
+            stb_av1_get_bits(gb, 32);
+            stb_av1_get_bits(gb, 11);
+        }
+        if (profile_idc == 1 || compat[1] ||
+            profile_idc == 2 || compat[2] ||
+            profile_idc == 3 || compat[3] ||
+            profile_idc == 4 || compat[4] ||
+            profile_idc == 5 || compat[5] ||
+            profile_idc == 9 || compat[9])
+            stb_av1_get_bit(gb);
+        else
+            stb_av1_get_bit(gb);
+    }
+}
+
+static void stb_hevc_parse_ptl(struct stb_av1_getbits *gb,
+                               int profile_present, int max_sub_layers)
+{
+    int i;
+    stbv_u8 sub_profile[8];
+    stbv_u8 sub_level[8];
+    if (profile_present)
+        stb_hevc_skip_profile_tier_level_profile(gb);
+    stb_av1_get_bits(gb, 8); /* general_level_idc */
+    for (i = 0; i < 8; i++) {
+        sub_profile[i] = 0;
+        sub_level[i] = 0;
+    }
+    for (i = 0; i < max_sub_layers - 1; i++) {
+        sub_profile[i] = (stbv_u8)stb_av1_get_bit(gb);
+        sub_level[i] = (stbv_u8)stb_av1_get_bit(gb);
+    }
+    if (max_sub_layers - 1 > 0) {
+        for (i = max_sub_layers - 1; i < 8; i++)
+            stb_av1_get_bits(gb, 2);
+    }
+    for (i = 0; i < max_sub_layers - 1; i++) {
+        if (sub_profile[i])
+            stb_hevc_skip_profile_tier_level_profile(gb);
+        if (sub_level[i])
+            stb_av1_get_bits(gb, 8);
+    }
+}
+
+static void stb_hevc_skip_hrd(struct stb_av1_getbits *gb, int common_present,
+                              int max_sub_layers)
+{
+    int nal_hrd = 0, vcl_hrd = 0, sub_pic = 0;
+    int cpb_cnt[8];
+    int i;
+    for (i = 0; i < 8; i++)
+        cpb_cnt[i] = 0;
+    if (common_present) {
+        nal_hrd = (int)stb_av1_get_bit(gb);
+        vcl_hrd = (int)stb_av1_get_bit(gb);
+        if (nal_hrd || vcl_hrd) {
+            sub_pic = (int)stb_av1_get_bit(gb);
+            if (sub_pic) {
+                stb_av1_get_bits(gb, 8);
+                stb_av1_get_bits(gb, 5);
+                stb_av1_get_bit(gb);
+                stb_av1_get_bits(gb, 5);
+            }
+            stb_av1_get_bits(gb, 4);
+            stb_av1_get_bits(gb, 4);
+            if (sub_pic)
+                stb_av1_get_bits(gb, 4);
+            stb_av1_get_bits(gb, 5);
+            stb_av1_get_bits(gb, 5);
+            stb_av1_get_bits(gb, 5);
+        }
+    }
+    for (i = 0; i < max_sub_layers; i++) {
+        int fixed_general = (int)stb_av1_get_bit(gb);
+        int fixed_within = 0;
+        int low_delay = 0;
+        int cpb;
+        if (!fixed_general)
+            fixed_within = (int)stb_av1_get_bit(gb);
+        if (fixed_within || fixed_general) {
+            (void)stb_hevc_gb_ue(gb);
+        } else {
+            low_delay = (int)stb_av1_get_bit(gb);
+        }
+        if (!low_delay) {
+            cpb_cnt[i] = stb_hevc_gb_ue(gb);
+            if (gb->error || cpb_cnt[i] > 31)
+                return;
+        }
+        cpb = cpb_cnt[i] + 1;
+        if (nal_hrd) {
+            int j;
+            for (j = 0; j < cpb; j++) {
+                (void)stb_hevc_gb_ue(gb);
+                (void)stb_hevc_gb_ue(gb);
+                if (sub_pic) {
+                    (void)stb_hevc_gb_ue(gb);
+                    (void)stb_hevc_gb_ue(gb);
+                }
+                stb_av1_get_bit(gb);
+            }
+        }
+        if (vcl_hrd) {
+            int j;
+            for (j = 0; j < cpb; j++) {
+                (void)stb_hevc_gb_ue(gb);
+                (void)stb_hevc_gb_ue(gb);
+                if (sub_pic) {
+                    (void)stb_hevc_gb_ue(gb);
+                    (void)stb_hevc_gb_ue(gb);
+                }
+                stb_av1_get_bit(gb);
+            }
+        }
+    }
+}
+
+static void stb_hevc_parse_vui(struct stb_av1_getbits *gb,
+                               struct stb_hevc_sps *sps)
+{
+    int aspect_present, overscan_present, chroma_loc_present;
+    aspect_present = (int)stb_av1_get_bit(gb);
+    if (aspect_present) {
+        int idc = (int)stb_av1_get_bits(gb, 8);
+        if (idc == 255) {
+            stb_av1_get_bits(gb, 16);
+            stb_av1_get_bits(gb, 16);
+        }
+    }
+    overscan_present = (int)stb_av1_get_bit(gb);
+    if (overscan_present)
+        stb_av1_get_bit(gb);
+    sps->video_signal_type_present_flag = (int)stb_av1_get_bit(gb);
+    if (sps->video_signal_type_present_flag) {
+        stb_av1_get_bits(gb, 3); /* video_format */
+        sps->video_full_range_flag = (int)stb_av1_get_bit(gb);
+        sps->colour_description_present_flag = (int)stb_av1_get_bit(gb);
+        if (sps->colour_description_present_flag) {
+            sps->colour_primaries = (int)stb_av1_get_bits(gb, 8);
+            sps->transfer_characteristics = (int)stb_av1_get_bits(gb, 8);
+            sps->matrix_coeffs = (int)stb_av1_get_bits(gb, 8);
+        }
+    }
+    chroma_loc_present = (int)stb_av1_get_bit(gb);
+    if (chroma_loc_present) {
+        (void)stb_hevc_gb_ue(gb);
+        (void)stb_hevc_gb_ue(gb);
+    }
+    stb_av1_get_bit(gb); /* neutral_chroma_indication_flag */
+    stb_av1_get_bit(gb); /* field_seq_flag */
+    stb_av1_get_bit(gb); /* frame_field_info_present_flag */
+    sps->def_disp_window_flag = (int)stb_av1_get_bit(gb);
+    if (sps->def_disp_window_flag) {
+        int hmult = (sps->chroma_format_idc == 1 || sps->chroma_format_idc == 2) ? 2 : 1;
+        int vmult = (sps->chroma_format_idc == 1) ? 2 : 1;
+        sps->def_disp_left = stb_hevc_gb_ue(gb) * hmult;
+        sps->def_disp_right = stb_hevc_gb_ue(gb) * hmult;
+        sps->def_disp_top = stb_hevc_gb_ue(gb) * vmult;
+        sps->def_disp_bottom = stb_hevc_gb_ue(gb) * vmult;
+    }
+    if (stb_av1_get_bit(gb)) { /* vui_timing_info_present_flag */
+        stb_av1_get_bits(gb, 32);
+        stb_av1_get_bits(gb, 32);
+        if (stb_av1_get_bit(gb))
+            (void)stb_hevc_gb_ue(gb);
+        if (stb_av1_get_bit(gb)) /* vui_hrd_parameters_present_flag */
+            stb_hevc_skip_hrd(gb, 1, sps->max_sub_layers);
+    }
+    if (stb_av1_get_bit(gb)) { /* bitstream_restriction_flag */
+        stb_av1_get_bit(gb);
+        stb_av1_get_bit(gb);
+        stb_av1_get_bit(gb);
+        (void)stb_hevc_gb_ue(gb);
+        (void)stb_hevc_gb_ue(gb);
+        (void)stb_hevc_gb_ue(gb);
+        (void)stb_hevc_gb_ue(gb);
+        (void)stb_hevc_gb_ue(gb);
+    }
+}
+
+static int stb_hevc_parse_sps(struct stb_hevc_sps *sps,
+                              struct stb_av1_getbits *gb)
+{
+    int i;
+    int start;
+    int vps_id;
+    int max_sub_layers;
+    memset(sps, 0, sizeof(*sps));
+    vps_id = (int)stb_av1_get_bits(gb, 4);
+    sps->vps_id = vps_id;
+    max_sub_layers = (int)stb_av1_get_bits(gb, 3) + 1;
+    sps->max_sub_layers = max_sub_layers;
+    if (max_sub_layers > 7)
+        return -1;
+    stb_av1_get_bit(gb); /* temporal_id_nesting_flag */
+    {
+        int save_profile_idc;
+        /* Need profile_idc out of PT level parser for PPS extension checks. */
+        save_profile_idc = 0;
+        /* parse_ptl with profile_present=1: capture profile idc separately */
+        {
+            struct stb_av1_getbits tmp = *gb;
+            int profile_space = (int)stb_av1_get_bits(&tmp, 2);
+            int tier = (int)stb_av1_get_bit(&tmp);
+            int pidc = (int)stb_av1_get_bits(&tmp, 5);
+            int compat[32];
+            int k;
+            (void)profile_space;
+            (void)tier;
+            for (k = 0; k < 32; k++) {
+                compat[k] = (int)stb_av1_get_bit(&tmp);
+                if (pidc == 0 && k > 0 && compat[k])
+                    pidc = k;
+            }
+            save_profile_idc = pidc;
+        }
+        sps->profile_idc = save_profile_idc;
+        stb_hevc_parse_ptl(gb, 1, max_sub_layers);
+    }
+    sps->id = stb_hevc_gb_ue(gb);
+    if (gb->error || sps->id < 0 || sps->id >= 16)
+        return -1;
+    sps->chroma_format_idc = stb_hevc_gb_ue(gb);
+    if (gb->error || sps->chroma_format_idc > 3)
+        return -1;
+    if (sps->chroma_format_idc == 3)
+        sps->separate_colour_plane_flag = (int)stb_av1_get_bit(gb);
+    if (sps->separate_colour_plane_flag)
+        sps->chroma_format_idc = 0;
+    sps->width = stb_hevc_gb_ue(gb);
+    sps->height = stb_hevc_gb_ue(gb);
+    if (gb->error || sps->width <= 0 || sps->height <= 0 ||
+        sps->width > 16888 || sps->height > 16888)
+        return -1;
+    sps->conformance_window_flag = (int)stb_av1_get_bit(gb);
+    if (sps->conformance_window_flag) {
+        int hmult = (sps->chroma_format_idc == 1 || sps->chroma_format_idc == 2) ? 2 : 1;
+        int vmult = (sps->chroma_format_idc == 1) ? 2 : 1;
+        sps->conf_left = stb_hevc_gb_ue(gb) * hmult;
+        sps->conf_right = stb_hevc_gb_ue(gb) * hmult;
+        sps->conf_top = stb_hevc_gb_ue(gb) * vmult;
+        sps->conf_bottom = stb_hevc_gb_ue(gb) * vmult;
+        if (gb->error || sps->conf_left < 0 || sps->conf_right < 0 ||
+            sps->conf_top < 0 || sps->conf_bottom < 0 ||
+            sps->width <= sps->conf_left + sps->conf_right ||
+            sps->height <= sps->conf_top + sps->conf_bottom)
+            return -1;
+    }
+    sps->bit_depth = stb_hevc_gb_ue(gb) + 8;
+    sps->bit_depth_chroma = stb_hevc_gb_ue(gb) + 8;
+    if (gb->error || sps->bit_depth < 8 || sps->bit_depth > 16 ||
+        sps->bit_depth_chroma < 8 || sps->bit_depth_chroma > 16)
+        return -1;
+    if (sps->chroma_format_idc &&
+        sps->bit_depth != sps->bit_depth_chroma)
+        return -1;
+    sps->log2_max_poc_lsb = stb_hevc_gb_ue(gb) + 4;
+    if (gb->error || sps->log2_max_poc_lsb > 16)
+        return -1;
+    if (stb_av1_get_bit(gb)) { /* sub_layer_ordering_info_present_flag */
+        start = 0;
+    } else {
+        start = max_sub_layers - 1;
+    }
+    for (i = start; i < max_sub_layers; i++) {
+        int a = stb_hevc_gb_ue(gb);
+        int b = stb_hevc_gb_ue(gb);
+        int c = stb_hevc_gb_ue(gb);
+        (void)a; (void)b; (void)c;
+        if (gb->error)
+            return -1;
+    }
+    sps->log2_min_cb_size = stb_hevc_gb_ue(gb) + 3;
+    sps->log2_diff_max_min_coding_block_size = stb_hevc_gb_ue(gb);
+    sps->log2_min_tb_size = stb_hevc_gb_ue(gb) + 2;
+    sps->log2_diff_max_min_transform_block_size = stb_hevc_gb_ue(gb);
+    sps->log2_max_trafo_size = sps->log2_diff_max_min_transform_block_size +
+                               sps->log2_min_tb_size;
+    if (gb->error || sps->log2_min_cb_size < 3 || sps->log2_min_cb_size > 30 ||
+        sps->log2_diff_max_min_coding_block_size < 0 ||
+        sps->log2_diff_max_min_coding_block_size > 30 ||
+        sps->log2_min_tb_size < 2 ||
+        sps->log2_min_tb_size >= sps->log2_min_cb_size ||
+        sps->log2_diff_max_min_transform_block_size < 0 ||
+        sps->log2_diff_max_min_transform_block_size > 30)
+        return -1;
+    sps->max_transform_hierarchy_depth_inter = stb_hevc_gb_ue(gb);
+    sps->max_transform_hierarchy_depth_intra = stb_hevc_gb_ue(gb);
+    if (gb->error)
+        return -1;
+    sps->scaling_list_enabled = (int)stb_av1_get_bit(gb);
+    if (sps->scaling_list_enabled) {
+        stb_hevc_set_default_scaling_list(&sps->scaling_list);
+        if (stb_av1_get_bit(gb)) {
+            if (stb_hevc_parse_scaling_list_data(gb, &sps->scaling_list,
+                                                 sps->chroma_format_idc) < 0)
+                return -1;
+        }
+    }
+    sps->amp_enabled = (int)stb_av1_get_bit(gb);
+    sps->sao_enabled = (int)stb_av1_get_bit(gb);
+    sps->pcm_enabled = (int)stb_av1_get_bit(gb);
+    if (sps->pcm_enabled) {
+        sps->pcm_bit_depth = (int)stb_av1_get_bits(gb, 4) + 1;
+        sps->pcm_bit_depth_chroma = (int)stb_av1_get_bits(gb, 4) + 1;
+        sps->pcm_log2_min = stb_hevc_gb_ue(gb) + 3;
+        sps->pcm_log2_max = sps->pcm_log2_min + stb_hevc_gb_ue(gb);
+        if (gb->error || sps->pcm_bit_depth > sps->bit_depth ||
+            sps->pcm_bit_depth_chroma > sps->bit_depth_chroma)
+            return -1;
+        sps->pcm_loop_filter_disabled = (int)stb_av1_get_bit(gb);
+    }
+    sps->nb_st_rps = stb_hevc_gb_ue(gb);
+    if (gb->error || sps->nb_st_rps < 0 ||
+        sps->nb_st_rps > STB_HEVC_MAX_SHORT_TERM_RPS)
+        return -1;
+    for (i = 0; i < sps->nb_st_rps; i++) {
+        if (stb_hevc_skip_short_term_rps(gb, sps, i, 0) < 0)
+            return -1;
+    }
+    sps->long_term_ref_pics_present = (int)stb_av1_get_bit(gb);
+    if (sps->long_term_ref_pics_present) {
+        int n = stb_hevc_gb_ue(gb);
+        if (gb->error || n > STB_HEVC_MAX_LONG_TERM_PICS)
+            return -1;
+        for (i = 0; i < n; i++) {
+            stb_av1_get_bits(gb, sps->log2_max_poc_lsb);
+            stb_av1_get_bit(gb);
+        }
+    }
+    sps->temporal_mvp_enabled = (int)stb_av1_get_bit(gb);
+    sps->strong_intra_smoothing_enabled = (int)stb_av1_get_bit(gb);
+    sps->vui_present = (int)stb_av1_get_bit(gb);
+    if (sps->vui_present)
+        stb_hevc_parse_vui(gb, sps);
+    if (stb_av1_get_bit(gb)) { /* extension_present_flag */
+        int range_ext = (int)stb_av1_get_bit(gb);
+        int multilayer_ext = (int)stb_av1_get_bit(gb);
+        int ext3d = (int)stb_av1_get_bit(gb);
+        int scc_ext = (int)stb_av1_get_bit(gb);
+        stb_av1_get_bits(gb, 4);
+        if (range_ext) {
+            sps->range_extension = 1;
+            sps->transform_skip_rotation_enabled = (int)stb_av1_get_bit(gb);
+            sps->transform_skip_context_enabled = (int)stb_av1_get_bit(gb);
+            sps->implicit_rdpcm_enabled = (int)stb_av1_get_bit(gb);
+            sps->explicit_rdpcm_enabled = (int)stb_av1_get_bit(gb);
+            sps->extended_precision_processing = (int)stb_av1_get_bit(gb);
+            sps->intra_smoothing_disabled = (int)stb_av1_get_bit(gb);
+            sps->high_precision_offsets_enabled = (int)stb_av1_get_bit(gb);
+            sps->persistent_rice_adaptation_enabled = (int)stb_av1_get_bit(gb);
+            sps->cabac_bypass_alignment_enabled = (int)stb_av1_get_bit(gb);
+        }
+        if (multilayer_ext) {
+            sps->multilayer_extension = 1;
+            stb_av1_get_bit(gb);
+        }
+        if (ext3d) {
+            int k;
+            sps->sps_3d_extension = 1;
+            for (k = 0; k <= 1; k++) {
+                stb_av1_get_bit(gb);
+                stb_av1_get_bit(gb);
+                if (k == 0) {
+                    (void)stb_hevc_gb_ue(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                } else {
+                    stb_av1_get_bit(gb);
+                    (void)stb_hevc_gb_ue(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                    stb_av1_get_bit(gb);
+                }
+            }
+        }
+        if (scc_ext) {
+            int palette_present = 0;
+            int num_init = 0;
+            int comps, comp;
+            sps->scc_extension = 1;
+            sps->curr_pic_ref_enabled = (int)stb_av1_get_bit(gb);
+            sps->palette_mode_enabled = (int)stb_av1_get_bit(gb);
+            if (sps->palette_mode_enabled) {
+                (void)stb_hevc_gb_ue(gb);
+                (void)stb_hevc_gb_ue(gb);
+                palette_present = (int)stb_av1_get_bit(gb);
+                if (palette_present) {
+                    num_init = stb_hevc_gb_ue(gb) + 1;
+                    comps = sps->chroma_format_idc ? 3 : 1;
+                    for (comp = 0; comp < comps; comp++) {
+                        int bd = comp ? sps->bit_depth_chroma : sps->bit_depth;
+                        int j;
+                        for (j = 0; j < num_init; j++)
+                            stb_av1_get_bits(gb, bd);
+                    }
+                }
+            }
+            sps->motion_vector_resolution_control_idc = (int)stb_av1_get_bits(gb, 2);
+            sps->intra_boundary_filtering_disabled = (int)stb_av1_get_bit(gb);
+        }
+    }
+    if (gb->error || gb->ptr > gb->ptr_end)
+        return -1;
+    if (sps->log2_min_cb_size < 3 || sps->log2_min_cb_size > 30)
+        return -1;
+    sps->log2_ctb_size = sps->log2_min_cb_size +
+                         sps->log2_diff_max_min_coding_block_size;
+    sps->log2_min_pu_size = sps->log2_min_cb_size - 1;
+    if (sps->log2_ctb_size > 6 || sps->log2_ctb_size < 4)
+        return -1;
+    sps->ctb_width = (sps->width + (1 << sps->log2_ctb_size) - 1) >>
+                     sps->log2_ctb_size;
+    sps->ctb_height = (sps->height + (1 << sps->log2_ctb_size) - 1) >>
+                      sps->log2_ctb_size;
+    sps->ctb_size = sps->ctb_width * sps->ctb_height;
+    sps->min_cb_width = sps->width >> sps->log2_min_cb_size;
+    sps->min_cb_height = sps->height >> sps->log2_min_cb_size;
+    sps->min_tb_width = sps->width >> sps->log2_min_tb_size;
+    sps->min_tb_height = sps->height >> sps->log2_min_tb_size;
+    sps->min_pu_width = sps->width >> sps->log2_min_pu_size;
+    sps->min_pu_height = sps->height >> sps->log2_min_pu_size;
+    sps->tb_mask = (1 << (sps->log2_ctb_size - sps->log2_min_tb_size)) - 1;
+    sps->qp_bd_offset = 6 * (sps->bit_depth - 8);
+    if (sps->max_transform_hierarchy_depth_inter >
+        sps->log2_ctb_size - sps->log2_min_tb_size)
+        return -1;
+    if (sps->max_transform_hierarchy_depth_intra >
+        sps->log2_ctb_size - sps->log2_min_tb_size)
+        return -1;
+    if (sps->log2_max_trafo_size >
+        ((sps->log2_ctb_size < 5) ? sps->log2_ctb_size : 5))
+        return -1;
+    sps->hshift[0] = sps->vshift[0] = 0;
+    if (sps->chroma_format_idc == 0) {
+        sps->hshift[1] = sps->hshift[2] = 0;
+        sps->vshift[1] = sps->vshift[2] = 0;
+    } else if (sps->chroma_format_idc == 1) {
+        sps->hshift[1] = sps->hshift[2] = 1;
+        sps->vshift[1] = sps->vshift[2] = 1;
+    } else if (sps->chroma_format_idc == 2) {
+        sps->hshift[1] = sps->hshift[2] = 1;
+        sps->vshift[1] = sps->vshift[2] = 0;
+    } else {
+        sps->hshift[1] = sps->hshift[2] = 0;
+        sps->vshift[1] = sps->vshift[2] = 0;
+    }
+    return 0;
+}
+
+static int stb_hevc_setup_pps(struct stb_hevc_pps *pps,
+                              const struct stb_hevc_sps *sps)
+{
+    int i, j;
+    int pic_area;
+    int *rs_to_ts, *ts_to_rs, *tile_id, *col_idxX;
+    int col_width[STB_HEVC_MAX_TILES];
+    int row_height[STB_HEVC_MAX_TILES];
+    int col_bd[STB_HEVC_MAX_TILES + 1];
+    int row_bd[STB_HEVC_MAX_TILES + 1];
+
+    if (pps->mapping_ready)
+        return 0;
+    if (pps->num_tile_columns < 1 || pps->num_tile_columns > STB_HEVC_MAX_TILES ||
+        pps->num_tile_rows < 1 || pps->num_tile_rows > STB_HEVC_MAX_TILES)
+        return -1;
+    for (i = 0; i < pps->num_tile_columns; i++)
+        col_width[i] = pps->column_width[i];
+    for (i = 0; i < pps->num_tile_rows; i++)
+        row_height[i] = pps->row_height[i];
+    if (pps->uniform_spacing_flag) {
+        for (i = 0; i < pps->num_tile_columns; i++)
+            col_width[i] = ((i + 1) * sps->ctb_width) / pps->num_tile_columns -
+                           (i * sps->ctb_width) / pps->num_tile_columns;
+        for (i = 0; i < pps->num_tile_rows; i++)
+            row_height[i] = ((i + 1) * sps->ctb_height) / pps->num_tile_rows -
+                            (i * sps->ctb_height) / pps->num_tile_rows;
+    }
+    for (i = 0; i < pps->num_tile_columns; i++)
+        pps->column_width[i] = col_width[i];
+    for (i = 0; i < pps->num_tile_rows; i++)
+        pps->row_height[i] = row_height[i];
+    col_bd[0] = 0;
+    for (i = 0; i < pps->num_tile_columns; i++)
+        col_bd[i + 1] = col_bd[i] + col_width[i];
+    row_bd[0] = 0;
+    for (i = 0; i < pps->num_tile_rows; i++)
+        row_bd[i + 1] = row_bd[i] + row_height[i];
+    if (col_bd[pps->num_tile_columns] != sps->ctb_width ||
+        row_bd[pps->num_tile_rows] != sps->ctb_height)
+        return -1;
+    pic_area = sps->ctb_width * sps->ctb_height;
+    rs_to_ts = (int *)stb_avif_calloc((size_t)pic_area, sizeof(int));
+    ts_to_rs = (int *)stb_avif_calloc((size_t)pic_area, sizeof(int));
+    tile_id = (int *)stb_avif_calloc((size_t)pic_area, sizeof(int));
+    col_idxX = (int *)stb_avif_calloc((size_t)sps->ctb_width, sizeof(int));
+    if (!rs_to_ts || !ts_to_rs || !tile_id || !col_idxX) {
+        if (rs_to_ts) stb_avif_free_internal(rs_to_ts);
+        if (ts_to_rs) stb_avif_free_internal(ts_to_rs);
+        if (tile_id) stb_avif_free_internal(tile_id);
+        if (col_idxX) stb_avif_free_internal(col_idxX);
+        return -1;
+    }
+    for (i = 0, j = 0; i < sps->ctb_width; i++) {
+        while (j < pps->num_tile_columns - 1 && i >= col_bd[j + 1])
+            j++;
+        col_idxX[i] = j;
+    }
+    for (i = 0; i < pic_area; i++) {
+        int tb_x = i % sps->ctb_width;
+        int tb_y = i / sps->ctb_width;
+        int tile_x = 0, tile_y = 0, val = 0;
+        int k;
+        for (k = 0; k < pps->num_tile_columns; k++) {
+            if (tb_x < col_bd[k + 1]) {
+                tile_x = k;
+                break;
+            }
+        }
+        for (k = 0; k < pps->num_tile_rows; k++) {
+            if (tb_y < row_bd[k + 1]) {
+                tile_y = k;
+                break;
+            }
+        }
+        for (k = 0; k < tile_x; k++)
+            val += row_height[tile_y] * col_width[k];
+        for (k = 0; k < tile_y; k++)
+            val += sps->ctb_width * row_height[k];
+        val += (tb_y - row_bd[tile_y]) * col_width[tile_x] +
+               tb_x - col_bd[tile_x];
+        rs_to_ts[i] = val;
+        ts_to_rs[val] = i;
+    }
+    {
+        int tid = 0;
+        for (j = 0; j < pps->num_tile_rows; j++) {
+            for (i = 0; i < pps->num_tile_columns; i++, tid++) {
+                int y, x;
+                for (y = row_bd[j]; y < row_bd[j + 1]; y++)
+                    for (x = col_bd[i]; x < col_bd[i + 1]; x++)
+                        tile_id[rs_to_ts[y * sps->ctb_width + x]] = tid;
+            }
+        }
+    }
+    pps->ctb_addr_rs_to_ts = rs_to_ts;
+    pps->ctb_addr_ts_to_rs = ts_to_rs;
+    pps->tile_id = tile_id;
+    pps->col_idxX = col_idxX;
+    pps->mapping_ready = 1;
+    return 0;
+}
+
+static void stb_hevc_free_pps(struct stb_hevc_pps *pps)
+{
+    if (!pps) return;
+    if (pps->ctb_addr_rs_to_ts) stb_avif_free_internal(pps->ctb_addr_rs_to_ts);
+    if (pps->ctb_addr_ts_to_rs) stb_avif_free_internal(pps->ctb_addr_ts_to_rs);
+    if (pps->tile_id) stb_avif_free_internal(pps->tile_id);
+    if (pps->col_idxX) stb_avif_free_internal(pps->col_idxX);
+    stb_avif_free_internal(pps);
+}
+
+static int stb_hevc_parse_pps(struct stb_hevc_pps *pps,
+                              struct stb_av1_getbits *gb,
+                              const struct stb_hevc_sps *sps)
+{
+    int i;
+    memset(pps, 0, sizeof(*pps));
+    pps->loop_filter_across_tiles_enabled_flag = 1;
+    pps->num_tile_columns = 1;
+    pps->num_tile_rows = 1;
+    pps->uniform_spacing_flag = 1;
+    pps->disable_dbf = 0;
+    pps->beta_offset = 0;
+    pps->tc_offset = 0;
+    pps->log2_max_transform_skip_block_size = 2;
+    pps->pps_id = stb_hevc_gb_ue(gb);
+    pps->sps_id = stb_hevc_gb_ue(gb);
+    if (gb->error || pps->pps_id < 0 || pps->pps_id >= 64 ||
+        pps->sps_id < 0 || pps->sps_id >= 16)
+        return -1;
+    pps->dependent_slice_segments_enabled_flag = (int)stb_av1_get_bit(gb);
+    pps->output_flag_present_flag = (int)stb_av1_get_bit(gb);
+    pps->num_extra_slice_header_bits = (int)stb_av1_get_bits(gb, 3);
+    pps->sign_data_hiding_flag = (int)stb_av1_get_bit(gb);
+    pps->cabac_init_present_flag = (int)stb_av1_get_bit(gb);
+    pps->num_ref_idx_l0_default_active = stb_hevc_gb_ue(gb) + 1;
+    pps->num_ref_idx_l1_default_active = stb_hevc_gb_ue(gb) + 1;
+    if (gb->error || pps->num_ref_idx_l0_default_active >= 16 ||
+        pps->num_ref_idx_l1_default_active >= 16)
+        return -1;
+    pps->pic_init_qp_minus26 = stb_hevc_gb_se(gb);
+    pps->constrained_intra_pred_flag = (int)stb_av1_get_bit(gb);
+    pps->transform_skip_enabled_flag = (int)stb_av1_get_bit(gb);
+    pps->cu_qp_delta_enabled_flag = (int)stb_av1_get_bit(gb);
+    if (pps->cu_qp_delta_enabled_flag) {
+        pps->diff_cu_qp_delta_depth = stb_hevc_gb_ue(gb);
+        if (pps->diff_cu_qp_delta_depth < 0 ||
+            pps->diff_cu_qp_delta_depth >
+            sps->log2_diff_max_min_coding_block_size)
+            return -1;
+    }
+    pps->cb_qp_offset = stb_hevc_gb_se(gb);
+    pps->cr_qp_offset = stb_hevc_gb_se(gb);
+    if (gb->error || pps->cb_qp_offset < -12 || pps->cb_qp_offset > 12 ||
+        pps->cr_qp_offset < -12 || pps->cr_qp_offset > 12)
+        return -1;
+    pps->pic_slice_level_chroma_qp_offsets_present_flag =
+        (int)stb_av1_get_bit(gb);
+    pps->weighted_pred_flag = (int)stb_av1_get_bit(gb);
+    pps->weighted_bipred_flag = (int)stb_av1_get_bit(gb);
+    pps->transquant_bypass_enable_flag = (int)stb_av1_get_bit(gb);
+    pps->tiles_enabled_flag = (int)stb_av1_get_bit(gb);
+    pps->entropy_coding_sync_enabled_flag = (int)stb_av1_get_bit(gb);
+    if (pps->tiles_enabled_flag) {
+        int ncols = stb_hevc_gb_ue(gb) + 1;
+        int nrows = stb_hevc_gb_ue(gb) + 1;
+        if (gb->error || ncols < 1 || ncols > STB_HEVC_MAX_TILES ||
+            nrows < 1 || nrows > STB_HEVC_MAX_TILES ||
+            ncols > sps->ctb_width || nrows > sps->ctb_height)
+            return -1;
+        pps->num_tile_columns = ncols;
+        pps->num_tile_rows = nrows;
+        pps->uniform_spacing_flag = (int)stb_av1_get_bit(gb);
+        if (!pps->uniform_spacing_flag) {
+            int sum = 0;
+            for (i = 0; i < ncols - 1; i++) {
+                int w = stb_hevc_gb_ue(gb) + 1;
+                if (gb->error || w < 1) return -1;
+                pps->column_width[i] = w;
+                sum += w;
+            }
+            if (sum >= sps->ctb_width)
+                return -1;
+            pps->column_width[ncols - 1] = sps->ctb_width - sum;
+            sum = 0;
+            for (i = 0; i < nrows - 1; i++) {
+                int h = stb_hevc_gb_ue(gb) + 1;
+                if (gb->error || h < 1) return -1;
+                pps->row_height[i] = h;
+                sum += h;
+            }
+            if (sum >= sps->ctb_height)
+                return -1;
+            pps->row_height[nrows - 1] = sps->ctb_height - sum;
+        }
+        pps->loop_filter_across_tiles_enabled_flag = (int)stb_av1_get_bit(gb);
+    } else {
+        pps->uniform_spacing_flag = 1;
+        pps->column_width[0] = sps->ctb_width;
+        pps->row_height[0] = sps->ctb_height;
+    }
+    pps->seq_loop_filter_across_slices_enabled_flag = (int)stb_av1_get_bit(gb);
+    pps->deblocking_filter_control_present_flag = (int)stb_av1_get_bit(gb);
+    if (pps->deblocking_filter_control_present_flag) {
+        pps->deblocking_filter_override_enabled_flag = (int)stb_av1_get_bit(gb);
+        pps->disable_dbf = (int)stb_av1_get_bit(gb);
+        if (!pps->disable_dbf) {
+            int beta_div2 = stb_hevc_gb_se(gb);
+            int tc_div2 = stb_hevc_gb_se(gb);
+            if (gb->error || beta_div2 < -6 || beta_div2 > 6 ||
+                tc_div2 < -6 || tc_div2 > 6)
+                return -1;
+            pps->beta_offset = 2 * beta_div2;
+            pps->tc_offset = 2 * tc_div2;
+        }
+    }
+    pps->scaling_list_data_present_flag = (int)stb_av1_get_bit(gb);
+    if (pps->scaling_list_data_present_flag) {
+        stb_hevc_set_default_scaling_list(&pps->scaling_list);
+        if (stb_hevc_parse_scaling_list_data(gb, &pps->scaling_list,
+                                             sps->chroma_format_idc) < 0)
+            return -1;
+    }
+    pps->lists_modification_present_flag = (int)stb_av1_get_bit(gb);
+    pps->log2_parallel_merge_level = stb_hevc_gb_ue(gb) + 2;
+    if (gb->error || pps->log2_parallel_merge_level > sps->log2_ctb_size + 2)
+        return -1;
+    pps->slice_header_extension_present_flag = (int)stb_av1_get_bit(gb);
+    pps->pps_extension_present_flag = (int)stb_av1_get_bit(gb);
+    if (pps->pps_extension_present_flag) {
+        pps->pps_range_extensions_flag = (int)stb_av1_get_bit(gb);
+        pps->pps_multilayer_extension_flag = (int)stb_av1_get_bit(gb);
+        pps->pps_3d_extension_flag = (int)stb_av1_get_bit(gb);
+        pps->pps_scc_extension_flag = (int)stb_av1_get_bit(gb);
+        stb_av1_get_bits(gb, 4);
+        if (sps->profile_idc >= 4 && pps->pps_range_extensions_flag) {
+            if (pps->transform_skip_enabled_flag)
+                pps->log2_max_transform_skip_block_size =
+                    stb_hevc_gb_ue(gb) + 2;
+            pps->cross_component_prediction_enabled_flag =
+                (int)stb_av1_get_bit(gb);
+            pps->chroma_qp_offset_list_enabled_flag =
+                (int)stb_av1_get_bit(gb);
+            if (pps->chroma_qp_offset_list_enabled_flag) {
+                pps->diff_cu_chroma_qp_offset_depth = stb_hevc_gb_ue(gb);
+                pps->chroma_qp_offset_list_len_minus1 = stb_hevc_gb_ue(gb);
+                if (gb->error ||
+                    pps->chroma_qp_offset_list_len_minus1 > 5)
+                    return -1;
+                for (i = 0; i <= pps->chroma_qp_offset_list_len_minus1; i++) {
+                    pps->cb_qp_offset_list[i] = stb_hevc_gb_se(gb);
+                    pps->cr_qp_offset_list[i] = stb_hevc_gb_se(gb);
+                    if (gb->error ||
+                        pps->cb_qp_offset_list[i] < -12 ||
+                        pps->cb_qp_offset_list[i] > 12 ||
+                        pps->cr_qp_offset_list[i] < -12 ||
+                        pps->cr_qp_offset_list[i] > 12)
+                        return -1;
+                }
+            }
+            pps->log2_sao_offset_scale_luma = stb_hevc_gb_ue(gb);
+            pps->log2_sao_offset_scale_chroma = stb_hevc_gb_ue(gb);
+            if (gb->error ||
+                pps->log2_sao_offset_scale_luma >
+                    (sps->bit_depth > 10 ? sps->bit_depth - 10 : 0) ||
+                pps->log2_sao_offset_scale_chroma >
+                    (sps->bit_depth_chroma > 10 ? sps->bit_depth_chroma - 10 : 0))
+                return -1;
+        }
+        if (pps->pps_multilayer_extension_flag)
+            return -1; /* not needed for HEIC still images */
+        if (pps->pps_3d_extension_flag)
+            return -1;
+        if (pps->pps_scc_extension_flag) {
+            pps->pps_curr_pic_ref_enabled_flag = (int)stb_av1_get_bit(gb);
+            pps->residual_adaptive_colour_transform_enabled_flag =
+                (int)stb_av1_get_bit(gb);
+            if (pps->residual_adaptive_colour_transform_enabled_flag) {
+                pps->pps_slice_act_qp_offsets_present_flag =
+                    (int)stb_av1_get_bit(gb);
+                (void)stb_hevc_gb_se(gb);
+                (void)stb_hevc_gb_se(gb);
+                (void)stb_hevc_gb_se(gb);
+                if (gb->error)
+                    return -1;
+            }
+            if (stb_av1_get_bit(gb)) { /* pps_palette_predictor_initializers_present_flag */
+                int n = stb_hevc_gb_ue(gb) + 1;
+                int mono = (int)stb_av1_get_bit(gb);
+                if (gb->error)
+                    return -1;
+                if (n > 0) {
+                    int comps = mono ? 1 : (sps->chroma_format_idc ? 3 : 1);
+                    int comp;
+                    for (comp = 0; comp < comps; comp++) {
+                        int bd = comp ? sps->bit_depth_chroma : sps->bit_depth;
+                        int j;
+                        for (j = 0; j < n; j++)
+                            stb_av1_get_bits(gb, bd);
+                    }
+                }
+            }
+        }
+    }
+    if (gb->error || gb->ptr > gb->ptr_end)
+        return -1;
+    if (stb_hevc_setup_pps(pps, sps) < 0)
+        return -1;
+    return 0;
+}
+
+#endif /* STB_HEVC_PS_H */
+
+/* ===== stb_hevc_dsp.h ===== */
+/*
+ * stb_hevc_dsp.h - HEVC inverse transforms and dequantisation.
+ */
+#ifndef STB_HEVC_DSP_H
+#define STB_HEVC_DSP_H
+
+static int stb_hevc_clip_pixel(int v, int bit_depth)
+{
+    int maxv = (1 << bit_depth) - 1;
+    if (v < 0) return 0;
+    if (v > maxv) return maxv;
+    return v;
+}
+
+static stbv_i16 stb_hevc_clip_i16(int v)
+{
+    if (v < -32768) return -32768;
+    if (v > 32767) return 32767;
+    return (stbv_i16)v;
+}
+
+static void stb_hevc_tr4_vals(int *out, const int *src, int sstep)
+{
+    int e0, e1, o0, o1;
+    e0 = 64 * src[0] + 64 * src[2 * sstep];
+    e1 = 64 * src[0] - 64 * src[2 * sstep];
+    o0 = 83 * src[1 * sstep] + 36 * src[3 * sstep];
+    o1 = 36 * src[1 * sstep] - 83 * src[3 * sstep];
+    out[0] = e0 + o0;
+    out[1] = e1 + o1;
+    out[2] = e1 - o1;
+    out[3] = e0 - o0;
+}
+
+static void stb_hevc_tr8_vals(int *out, const int *src, int sstep, int end)
+{
+    int even[4];
+    int odd[4];
+    int i, j;
+    for (i = 0; i < 4; i++)
+        odd[i] = 0;
+    for (i = 0; i < 4; i++) {
+        for (j = 1; j < end; j += 2)
+            odd[i] += (int)stb_hevc_transform[4 * j][i] * src[j * sstep];
+    }
+    stb_hevc_tr4_vals(even, src, 2 * sstep);
+    for (i = 0; i < 4; i++) {
+        out[i] = even[i] + odd[i];
+        out[7 - i] = even[i] - odd[i];
+    }
+}
+
+static void stb_hevc_tr16_vals(int *out, const int *src, int sstep, int end)
+{
+    int even[8];
+    int odd[8];
+    int i, j;
+    for (i = 0; i < 8; i++)
+        odd[i] = 0;
+    for (i = 0; i < 8; i++) {
+        for (j = 1; j < end; j += 2)
+            odd[i] += (int)stb_hevc_transform[2 * j][i] * src[j * sstep];
+    }
+    stb_hevc_tr8_vals(even, src, 2 * sstep, 8);
+    for (i = 0; i < 8; i++) {
+        out[i] = even[i] + odd[i];
+        out[15 - i] = even[i] - odd[i];
+    }
+}
+
+static void stb_hevc_tr32_vals(int *out, const int *src, int sstep, int end)
+{
+    int even[16];
+    int odd[16];
+    int i, j;
+    for (i = 0; i < 16; i++)
+        odd[i] = 0;
+    for (i = 0; i < 16; i++) {
+        for (j = 1; j < end; j += 2)
+            odd[i] += (int)stb_hevc_transform[j][i] * src[j * sstep];
+    }
+    stb_hevc_tr16_vals(even, src, 2 * sstep, end / 2);
+    for (i = 0; i < 16; i++) {
+        out[i] = even[i] + odd[i];
+        out[31 - i] = even[i] - odd[i];
+    }
+}
+
+static void stb_hevc_idct(stbv_i16 *coeffs, int log2_size, int col_limit,
+                          int bit_depth)
+{
+    int h = 1 << log2_size;
+    int limit, limit2;
+    int shift, add;
+    int i, k;
+    int in[32];
+    int out[32];
+
+    if (h == 4) {
+        limit = 4;
+        limit2 = col_limit + 4;
+        if (limit2 > 4) limit2 = 4;
+    } else {
+        limit = col_limit < h ? col_limit : h;
+        limit2 = col_limit + 4;
+        if (limit2 > h) limit2 = h;
+    }
+
+    shift = 7;
+    add = 1 << (shift - 1);
+    for (i = 0; i < h; i++) {
+        for (k = 0; k < h; k++)
+            in[k] = coeffs[k * h + i];
+        if (h == 4)
+            stb_hevc_tr4_vals(out, in, 1);
+        else if (h == 8)
+            stb_hevc_tr8_vals(out, in, 1, limit2);
+        else if (h == 16)
+            stb_hevc_tr16_vals(out, in, 1, limit2);
+        else
+            stb_hevc_tr32_vals(out, in, 1, limit2);
+        for (k = 0; k < h; k++)
+            coeffs[k * h + i] = stb_hevc_clip_i16((out[k] + add) >> shift);
+        if (limit2 < h && (i & 3) == 0 && i)
+            limit2 -= 4;
+    }
+
+    shift = 20 - bit_depth;
+    add = 1 << (shift - 1);
+    for (i = 0; i < h; i++) {
+        for (k = 0; k < h; k++)
+            in[k] = coeffs[i * h + k];
+        if (h == 4)
+            stb_hevc_tr4_vals(out, in, 1);
+        else if (h == 8)
+            stb_hevc_tr8_vals(out, in, 1, limit);
+        else if (h == 16)
+            stb_hevc_tr16_vals(out, in, 1, limit);
+        else
+            stb_hevc_tr32_vals(out, in, 1, limit);
+        for (k = 0; k < h; k++)
+            coeffs[i * h + k] = stb_hevc_clip_i16((out[k] + add) >> shift);
+    }
+}
+
+static void stb_hevc_idct_dc(stbv_i16 *coeffs, int log2_size, int bit_depth)
+{
+    int h = 1 << log2_size;
+    int shift = 14 - bit_depth;
+    int add = 1 << (shift - 1);
+    int coeff = ((((int)coeffs[0] + 1) >> 1) + add) >> shift;
+    int i, j;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < h; i++)
+            coeffs[j * h + i] = (stbv_i16)coeff;
+}
+
+static void stb_hevc_transform_4x4_luma(stbv_i16 *coeffs, int bit_depth)
+{
+    int i;
+    int shift, add;
+    int mid[4][4];
+
+    shift = 7;
+    add = 1 << (shift - 1);
+    for (i = 0; i < 4; i++) {
+        int c0 = (int)coeffs[0 * 4 + i] + (int)coeffs[2 * 4 + i];
+        int c1 = (int)coeffs[2 * 4 + i] + (int)coeffs[3 * 4 + i];
+        int c2 = (int)coeffs[0 * 4 + i] - (int)coeffs[3 * 4 + i];
+        int c3 = 74 * (int)coeffs[1 * 4 + i];
+        mid[0][i] = (29 * c0 + 55 * c1 + c3 + add) >> shift;
+        mid[1][i] = (55 * c2 - 29 * c1 + c3 + add) >> shift;
+        mid[2][i] = (74 * ((int)coeffs[0 * 4 + i] -
+                           (int)coeffs[2 * 4 + i] +
+                           (int)coeffs[3 * 4 + i]) + add) >> shift;
+        mid[3][i] = (55 * c0 + 29 * c2 - c3 + add) >> shift;
+    }
+    shift = 20 - bit_depth;
+    add = 1 << (shift - 1);
+    for (i = 0; i < 4; i++) {
+        int s0 = mid[i][0];
+        int s1 = mid[i][1];
+        int s2 = mid[i][2];
+        int s3 = mid[i][3];
+        int c0 = s0 + s2;
+        int c1 = s2 + s3;
+        int c2 = s0 - s3;
+        int c3 = 74 * s1;
+        coeffs[i * 4 + 0] = stb_hevc_clip_i16((29 * c0 + 55 * c1 + c3 + add) >> shift);
+        coeffs[i * 4 + 1] = stb_hevc_clip_i16((55 * c2 - 29 * c1 + c3 + add) >> shift);
+        coeffs[i * 4 + 2] = stb_hevc_clip_i16((74 * (s0 - s2 + s3) + add) >> shift);
+        coeffs[i * 4 + 3] = stb_hevc_clip_i16((55 * c0 + 29 * c2 - c3 + add) >> shift);
+    }
+}
+
+static void stb_hevc_dequant_transform_skip(stbv_i16 *coeffs, int log2_size,
+                                            int bit_depth)
+{
+    int shift = 15 - bit_depth - log2_size;
+    int size = 1 << (log2_size << 1);
+    int i;
+    if (shift > 0) {
+        int offset = 1 << (shift - 1);
+        for (i = 0; i < size; i++)
+            coeffs[i] = (stbv_i16)(((int)coeffs[i] + offset) >> shift);
+    } else if (shift < 0) {
+        int sh = -shift;
+        for (i = 0; i < size; i++)
+            coeffs[i] = (stbv_i16)((int)coeffs[i] << sh);
+    }
+}
+
+#endif /* STB_HEVC_DSP_H */
+
+#ifndef STBV_S64_DEFINED
+#if defined(_MSC_VER)
+typedef __int64 stbv_s64;
+#else
+__extension__ typedef long long stbv_s64;
+#endif
+#define STBV_S64_DEFINED 1
+#endif
+
+#define STB_HEVC_PRED_PLANAR 0
+#define STB_HEVC_PRED_DC 1
+
+#define STB_HEVC_MODE_INTRA 1
+
+#define STB_HEVC_PART_2Nx2N 0
+#define STB_HEVC_PART_NxN 3
+
+#define STB_HEVC_BOUNDARY_LEFT_SLICE 1
+#define STB_HEVC_BOUNDARY_LEFT_TILE 2
+#define STB_HEVC_BOUNDARY_UPPER_SLICE 4
+#define STB_HEVC_BOUNDARY_UPPER_TILE 8
+
+struct stb_hevc_slice {
+    int pps_id;
+    int first_slice_in_pic_flag;
+    int no_output_of_prior_pics_flag;
+    int dependent_slice_segment_flag;
+    int slice_segment_addr;
+    int slice_addr;
+    int slice_type;
+    int pic_output_flag;
+    int colour_plane_id;
+    int pic_order_cnt_lsb;
+    int poc;
+    int slice_sao_flag[3];
+    int slice_qp_delta;
+    int slice_qp;
+    int slice_cb_qp_offset;
+    int slice_cr_qp_offset;
+    int cu_chroma_qp_offset_enabled_flag;
+    int disable_deblocking_filter_flag;
+    int beta_offset;
+    int tc_offset;
+    int slice_loop_filter_across_slices_enabled_flag;
+    int cabac_init_flag;
+    int num_entry_point_offsets;
+    unsigned *entry_point_offset;
+    int data_offset;
+};
+
+struct stb_hevc_sao_params {
+    int type_idx[3];
+    int offset_abs[3][4];
+    int offset_sign[3][4];
+    int offset_val[3][5];
+    int band_position[3];
+    int eo_class[3];
+};
+
+struct stb_hevc_dec {
+    struct stb_hevc_sps *sps_list[16];
+    struct stb_hevc_pps *pps_list[64];
+    const struct stb_hevc_sps *sps;
+    const struct stb_hevc_pps *pps;
+    struct stb_hevc_slice sh;
+    int picture_first_slice_seen;
+
+    int nal_unit_type;
+    int nuh_layer_id;
+    int temporal_id;
+    int slice_initialized;
+
+    /* Decoded picture (16-bit samples). */
+    stbv_u16 *plane[3];
+    stbv_u16 *sao_src[3];
+    int stride[3];
+    int plane_w[3];
+    int plane_h[3];
+    int bit_depth;
+    int chroma_format_idc;
+
+    /* CABAC state. */
+    struct stb_hevc_cabac cabac;
+    struct stb_hevc_cabac_state cstate;
+    struct stb_hevc_cabac_state common_cstate;
+    const stbv_u8 *slice_data;
+    size_t slice_data_size;
+    int first_qp_group;
+    int qPy_pred;
+    signed char qp_y;
+    signed char cu_qp_offset_cb;
+    signed char cu_qp_offset_cr;
+
+    /* Per-picture grids. */
+    stbv_u8 *is_pcm;
+    signed char *qp_y_tab;
+    stbv_u8 *tab_ipm;
+    stbv_u8 *tab_ct_depth;
+    stbv_u8 *horizontal_bs;
+    stbv_u8 *vertical_bs;
+    int bs_width;
+    int bs_height;
+    int *min_tb_addr_zs_base;
+    int *min_tb_addr_zs;
+    int min_tb_zs_stride;
+    struct stb_hevc_sao_params *sao;
+    int *deblock_beta;
+    int *deblock_tc;
+    stbv_u8 *filter_slice_edges;
+    int *tab_slice_address;
+
+    /* Neighbour availability and CTB state. */
+    int ctb_left_flag;
+    int ctb_up_flag;
+    int ctb_up_right_flag;
+    int ctb_up_left_flag;
+    int end_of_tiles_x;
+    int end_of_tiles_y;
+    int boundary_flags;
+    int ct_depth;
+
+    /* Neighbour availability for intra prediction. */
+    int na_cand_up;
+    int na_cand_left;
+    int na_cand_up_left;
+    int na_cand_up_right;
+    int na_cand_up_right_sap;
+    int na_cand_bottom_left;
+
+    /* Current CU/PU/TU. */
+    int cu_x, cu_y;
+    int cu_pred_mode;
+    int cu_part_mode;
+    int cu_intra_split_flag;
+    int cu_transquant_bypass_flag;
+    int cu_max_trafo_depth;
+    int pu_mpm_idx;
+    int pu_rem_mode;
+    int pu_intra_pred_mode[4];
+    int pu_intra_pred_mode_c[4];
+    int pu_chroma_mode_c[4];
+    int tu_cu_qp_delta;
+    int tu_res_scale_val;
+    int tu_intra_pred_mode;
+    int tu_intra_pred_mode_c;
+    int tu_chroma_mode_c;
+    int tu_is_cu_qp_delta_coded;
+    int tu_is_cu_chroma_qp_offset_coded;
+    int tu_cross_pf;
+};
+
+#endif /* STB_HEVC_INTERNAL_H */
+
+/* ===== stb_hevc_pred.h ===== */
+/*
+ * stb_hevc_pred.h - HEVC intra prediction.
+ */
+#ifndef STB_HEVC_PRED_H
+#define STB_HEVC_PRED_H
+
+
+static int stb_hevc_abs_int(int v)
+{
+    return v < 0 ? -v : v;
+}
+
+static int stb_hevc_min_int(int a, int b)
+{
+    return a < b ? a : b;
+}
+
+#define STB_HEVC_MIN_TB_ADDR_ZS(d, x, y) \
+    ((d)->min_tb_addr_zs[(y) * (d)->min_tb_zs_stride + (x)])
+
+static void stb_hevc_set_neighbour_available(struct stb_hevc_dec *d,
+                                             int x0, int y0,
+                                             int npbw, int npbh)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int log2_ctb = sps->log2_ctb_size;
+    int ctb_mask = (1 << log2_ctb) - 1;
+    int x0b = x0 & ctb_mask;
+    int y0b = y0 & ctb_mask;
+
+    d->na_cand_up = (d->ctb_up_flag || y0b) ? 1 : 0;
+    d->na_cand_left = (d->ctb_left_flag || x0b) ? 1 : 0;
+    d->na_cand_up_left = (x0b || y0b) ?
+                         (d->na_cand_left && d->na_cand_up) :
+                         d->ctb_up_left_flag;
+    d->na_cand_up_right_sap = (x0b + npbw == (1 << log2_ctb)) ?
+                              (d->ctb_up_right_flag && !y0b) :
+                              d->na_cand_up;
+    d->na_cand_up_right = d->na_cand_up_right_sap &&
+                          (x0 + npbw) < d->end_of_tiles_x;
+    d->na_cand_bottom_left = ((y0 + npbh) >= d->end_of_tiles_y) ? 0 :
+                             d->na_cand_left;
+}
+
+static void stb_hevc_ref_filter_3tap(int *filtered_left, int *filtered_top,
+                                     const int *left, const int *top,
+                                     int size)
+{
+    int i;
+    int n = 2 * size;
+    filtered_left[n - 1] = left[n - 1];
+    filtered_top[n - 1] = top[n - 1];
+    for (i = n - 2; i >= 0; i--)
+        filtered_left[i] = (left[i + 1] + 2 * left[i] + left[i - 1] + 2) >> 2;
+    filtered_top[-1] = filtered_left[-1] =
+        (left[0] + 2 * left[-1] + top[0] + 2) >> 2;
+    for (i = n - 2; i >= 0; i--)
+        filtered_top[i] = (top[i + 1] + 2 * top[i] + top[i - 1] + 2) >> 2;
+}
+
+static void stb_hevc_ref_filter_strong(int *filtered_top, int *left,
+                                       const int *top)
+{
+    int i;
+    filtered_top[-1] = top[-1];
+    filtered_top[63] = top[63];
+    for (i = 0; i < 63; i++)
+        filtered_top[i] = ((64 - (i + 1)) * top[-1] +
+                           (i + 1) * top[63] + 32) >> 6;
+    for (i = 0; i < 63; i++)
+        left[i] = ((64 - (i + 1)) * left[-1] +
+                   (i + 1) * left[63] + 32) >> 6;
+}
+
+static void stb_hevc_intra_pred(struct stb_hevc_dec *d,
+                                int x0, int y0, int log2_size, int c_idx)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int hshift = sps->hshift[c_idx];
+    int vshift = sps->vshift[c_idx];
+    int size = 1 << log2_size;
+    int size_in_luma_h = size << hshift;
+    int size_in_luma_v = size << vshift;
+    int size_in_tbs_h = size_in_luma_h >> sps->log2_min_tb_size;
+    int size_in_tbs_v = size_in_luma_v >> sps->log2_min_tb_size;
+    int x = x0 >> hshift;
+    int y = y0 >> vshift;
+    int x_tb = (x0 >> sps->log2_min_tb_size) & sps->tb_mask;
+    int y_tb = (y0 >> sps->log2_min_tb_size) & sps->tb_mask;
+    int spin = c_idx && !size_in_tbs_v &&
+               ((2 * y0) & (1 << sps->log2_min_tb_size));
+    int cur_tb_addr = STB_HEVC_MIN_TB_ADDR_ZS(d, x_tb, y_tb);
+    int stride = d->stride[c_idx];
+    int *plane = (int *)0;
+    stbv_u16 *src = d->plane[c_idx] + y * stride + x;
+    int mode = c_idx ? d->tu_intra_pred_mode_c : d->tu_intra_pred_mode;
+    int left_buf[192], top_buf[192], fl_buf[192], ft_buf[192];
+    int *left = left_buf + 64;
+    int *top = top_buf + 64;
+    int *filtered_left = fl_buf + 64;
+    int *filtered_top = ft_buf + 64;
+    int cand_bottom_left;
+    int cand_left;
+    int cand_up_left;
+    int cand_up;
+    int cand_up_right;
+    int bottom_left_size;
+    int top_right_size;
+    int i, xx, yy;
+    (void)plane;
+
+    cand_bottom_left = d->na_cand_bottom_left &&
+        cur_tb_addr > STB_HEVC_MIN_TB_ADDR_ZS(d, x_tb - 1,
+            (y_tb + size_in_tbs_v + spin) & sps->tb_mask);
+    cand_left = d->na_cand_left;
+    cand_up_left = d->na_cand_up_left;
+    cand_up = d->na_cand_up;
+    cand_up_right = d->na_cand_up_right && !spin &&
+        cur_tb_addr > STB_HEVC_MIN_TB_ADDR_ZS(d,
+            (x_tb + size_in_tbs_h) & sps->tb_mask, y_tb - 1);
+
+    bottom_left_size = (stb_hevc_min_int(y0 + 2 * size_in_luma_v, sps->height) -
+                        (y0 + size_in_luma_v)) >> vshift;
+    top_right_size = (stb_hevc_min_int(x0 + 2 * size_in_luma_h, sps->width) -
+                      (x0 + size_in_luma_h)) >> hshift;
+    if (bottom_left_size < 0) bottom_left_size = 0;
+    if (top_right_size < 0) top_right_size = 0;
+
+    if (cand_up_left) {
+        left[-1] = src[-stride - 1];
+        top[-1] = left[-1];
+    }
+    if (cand_up) {
+        for (i = 0; i < size; i++)
+            top[i] = src[-stride + i];
+    }
+    if (cand_up_right) {
+        int copy = top_right_size;
+        if (copy > size) copy = size;
+        for (i = 0; i < copy; i++)
+            top[size + i] = src[-stride + size + i];
+        if (copy < size) {
+            int ext = top[size + copy - 1];
+            for (i = size + copy; i < 2 * size; i++)
+                top[i] = ext;
+        }
+    }
+    if (cand_left) {
+        for (i = 0; i < size; i++)
+            left[i] = src[i * stride - 1];
+    }
+    if (cand_bottom_left) {
+        int copy = bottom_left_size;
+        if (copy > size) copy = size;
+        for (i = 0; i < copy; i++)
+            left[size + i] = src[(size + i) * stride - 1];
+        if (copy < size) {
+            int ext = left[size + copy - 1];
+            for (i = size + copy; i < 2 * size; i++)
+                left[i] = ext;
+        }
+    }
+
+    /* Infer the unavailable reference samples. */
+    if (!cand_bottom_left) {
+        if (cand_left) {
+            for (i = size; i < 2 * size; i++)
+                left[i] = left[size - 1];
+        } else if (cand_up_left) {
+            for (i = 0; i < 2 * size; i++)
+                left[i] = left[-1];
+            cand_left = 1;
+        } else if (cand_up) {
+            left[-1] = top[0];
+            for (i = 0; i < 2 * size; i++)
+                left[i] = left[-1];
+            cand_up_left = 1;
+            cand_left = 1;
+        } else if (cand_up_right) {
+            for (i = 0; i < size; i++)
+                top[i] = top[size];
+            left[-1] = top[size];
+            for (i = 0; i < 2 * size; i++)
+                left[i] = left[-1];
+            cand_up = 1;
+            cand_up_left = 1;
+            cand_left = 1;
+        } else {
+            left[-1] = 1 << (sps->bit_depth - 1);
+            for (i = 0; i < 2 * size; i++) {
+                top[i] = left[-1];
+                left[i] = left[-1];
+            }
+        }
+    }
+    if (!cand_left) {
+        for (i = 0; i < size; i++)
+            left[i] = left[size];
+    }
+    if (!cand_up_left)
+        left[-1] = left[0];
+    if (!cand_up) {
+        for (i = 0; i < size; i++)
+            top[i] = left[-1];
+    }
+    if (!cand_up_right) {
+        int last = top[size - 1];
+        for (i = 0; i < size; i++)
+            top[size + i] = last;
+    }
+    top[-1] = left[-1];
+
+    /* Reference sample filtering. */
+    if (!sps->intra_smoothing_disabled &&
+        (c_idx == 0 || sps->chroma_format_idc == 3)) {
+        if (mode != STB_HEVC_PRED_DC && size != 4) {
+            static const int dist_thresh[3] = { 7, 1, 0 };
+            int min_dist = stb_hevc_abs_int(mode - 26);
+            int d2 = stb_hevc_abs_int(mode - 10);
+            if (d2 < min_dist)
+                min_dist = d2;
+            if (log2_size >= 3 && log2_size <= 5 &&
+                min_dist > dist_thresh[log2_size - 3]) {
+                int threshold = 1 << (sps->bit_depth - 5);
+                if (sps->strong_intra_smoothing_enabled && c_idx == 0 &&
+                    log2_size == 5 &&
+                    stb_hevc_abs_int(top[-1] + top[63] - 2 * top[31]) < threshold &&
+                    stb_hevc_abs_int(left[-1] + left[63] - 2 * left[31]) < threshold) {
+                    stb_hevc_ref_filter_strong(filtered_top, left, top);
+                    top = filtered_top;
+                } else {
+                    stb_hevc_ref_filter_3tap(filtered_left, filtered_top,
+                                             left, top, size);
+                    left = filtered_left;
+                    top = filtered_top;
+                }
+            }
+        }
+    }
+
+    if (mode == STB_HEVC_PRED_PLANAR) {
+        int shift = log2_size + 1;
+        for (yy = 0; yy < size; yy++) {
+            for (xx = 0; xx < size; xx++) {
+                int val = ((size - 1 - xx) * left[yy] +
+                           (xx + 1) * top[size] +
+                           (size - 1 - yy) * top[xx] +
+                           (yy + 1) * left[size] + size) >> shift;
+                src[yy * stride + xx] = (stbv_u16)val;
+            }
+        }
+    } else if (mode == STB_HEVC_PRED_DC) {
+        int dc = size;
+        int shift = log2_size + 1;
+        for (i = 0; i < size; i++)
+            dc += left[i] + top[i];
+        dc >>= shift;
+        for (yy = 0; yy < size; yy++)
+            for (xx = 0; xx < size; xx++)
+                src[yy * stride + xx] = (stbv_u16)dc;
+        if (c_idx == 0 && size < 32) {
+            src[0] = (stbv_u16)((left[0] + 2 * dc + top[0] + 2) >> 2);
+            for (xx = 1; xx < size; xx++)
+                src[xx] = (stbv_u16)((top[xx] + 3 * dc + 2) >> 2);
+            for (yy = 1; yy < size; yy++)
+                src[yy * stride] = (stbv_u16)((left[yy] + 3 * dc + 2) >> 2);
+        }
+    } else {
+        static const int intra_pred_angle[33] = {
+            32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26,
+            -32, -26, -21, -17, -13, -9, -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32
+        };
+        static const int inv_angle[15] = {
+            -4096, -1638, -910, -630, -482, -390, -315, -256, -315,
+            -390, -482, -630, -910, -1638, -4096
+        };
+        int angle = intra_pred_angle[mode - 2];
+        int ref_buf[256];
+        int *ref_tmp = ref_buf + 64;
+        const int *ref;
+        int last = (size * angle) >> 5;
+
+        if (mode >= 18) {
+            ref = top - 1;
+            if (angle < 0 && last < -1) {
+                int inv = inv_angle[mode - 11];
+                for (xx = 0; xx <= size; xx++)
+                    ref_tmp[xx] = top[xx - 1];
+                for (xx = last; xx <= -1; xx++)
+                    ref_tmp[xx] = left[-1 + ((xx * inv + 128) >> 8)];
+                ref = ref_tmp;
+            }
+            for (yy = 0; yy < size; yy++) {
+                int idx = ((yy + 1) * angle) >> 5;
+                int fact = ((yy + 1) * angle) & 31;
+                if (fact) {
+                    for (xx = 0; xx < size; xx++) {
+                        int val = ((32 - fact) * ref[xx + idx + 1] +
+                                   fact * ref[xx + idx + 2] + 16) >> 5;
+                        src[yy * stride + xx] = (stbv_u16)val;
+                    }
+                } else {
+                    for (xx = 0; xx < size; xx++)
+                        src[yy * stride + xx] =
+                            (stbv_u16)ref[xx + idx + 1];
+                }
+            }
+            if (mode == 26 && c_idx == 0 && size < 32) {
+                for (yy = 0; yy < size; yy++)
+                    src[yy * stride] = (stbv_u16)stb_hevc_clip_pixel(
+                        top[0] + ((left[yy] - left[-1]) >> 1), sps->bit_depth);
+            }
+        } else {
+            ref = left - 1;
+            if (angle < 0 && last < -1) {
+                int inv = inv_angle[mode - 11];
+                for (xx = 0; xx <= size; xx++)
+                    ref_tmp[xx] = left[xx - 1];
+                for (xx = last; xx <= -1; xx++)
+                    ref_tmp[xx] = top[-1 + ((xx * inv + 128) >> 8)];
+                ref = ref_tmp;
+            }
+            for (xx = 0; xx < size; xx++) {
+                int idx = ((xx + 1) * angle) >> 5;
+                int fact = ((xx + 1) * angle) & 31;
+                if (fact) {
+                    for (yy = 0; yy < size; yy++) {
+                        int val = ((32 - fact) * ref[yy + idx + 1] +
+                                   fact * ref[yy + idx + 2] + 16) >> 5;
+                        src[yy * stride + xx] = (stbv_u16)val;
+                    }
+                } else {
+                    for (yy = 0; yy < size; yy++)
+                        src[yy * stride + xx] =
+                            (stbv_u16)ref[yy + idx + 1];
+                }
+            }
+            if (mode == 10 && c_idx == 0 && size < 32) {
+                for (xx = 0; xx < size; xx++)
+                    src[xx] = (stbv_u16)stb_hevc_clip_pixel(
+                        left[0] + ((top[xx] - top[-1]) >> 1), sps->bit_depth);
+            }
+        }
+    }
+}
+
+static int stb_hevc_luma_intra_pred_mode(struct stb_hevc_dec *d,
+                                         int x0, int y0, int pu_size,
+                                         int prev_flag, int mpm_idx,
+                                         int rem_mode)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int x_pu = x0 >> sps->log2_min_pu_size;
+    int y_pu = y0 >> sps->log2_min_pu_size;
+    int min_pu_width = sps->min_pu_width;
+    int size_in_pus = pu_size >> sps->log2_min_pu_size;
+    int ctb_mask = (1 << sps->log2_ctb_size) - 1;
+    int x0b = x0 & ctb_mask;
+    int y0b = y0 & ctb_mask;
+    int cand_up;
+    int cand_left;
+    int candidate[3];
+    int intra_pred_mode;
+    int i, j;
+    int y_ctb = (y0 >> sps->log2_ctb_size) << sps->log2_ctb_size;
+
+    cand_up = (d->ctb_up_flag || y0b) ?
+              d->tab_ipm[(y_pu - 1) * min_pu_width + x_pu] : STB_HEVC_PRED_DC;
+    cand_left = (d->ctb_left_flag || x0b) ?
+                d->tab_ipm[y_pu * min_pu_width + x_pu - 1] : STB_HEVC_PRED_DC;
+    if ((y0 - 1) < y_ctb)
+        cand_up = STB_HEVC_PRED_DC;
+
+    if (cand_left == cand_up) {
+        if (cand_left < 2) {
+            candidate[0] = STB_HEVC_PRED_PLANAR;
+            candidate[1] = STB_HEVC_PRED_DC;
+            candidate[2] = 26;
+        } else {
+            candidate[0] = cand_left;
+            candidate[1] = 2 + ((cand_left - 2 - 1 + 32) & 31);
+            candidate[2] = 2 + ((cand_left - 2 + 1) & 31);
+        }
+    } else {
+        candidate[0] = cand_left;
+        candidate[1] = cand_up;
+        if (candidate[0] != STB_HEVC_PRED_PLANAR &&
+            candidate[1] != STB_HEVC_PRED_PLANAR) {
+            candidate[2] = STB_HEVC_PRED_PLANAR;
+        } else if (candidate[0] != STB_HEVC_PRED_DC &&
+                   candidate[1] != STB_HEVC_PRED_DC) {
+            candidate[2] = STB_HEVC_PRED_DC;
+        } else {
+            candidate[2] = 26;
+        }
+    }
+
+    if (prev_flag) {
+        intra_pred_mode = candidate[mpm_idx];
+    } else {
+        int tmp;
+        if (candidate[0] > candidate[1]) { tmp = candidate[0]; candidate[0] = candidate[1]; candidate[1] = tmp; }
+        if (candidate[0] > candidate[2]) { tmp = candidate[0]; candidate[0] = candidate[2]; candidate[2] = tmp; }
+        if (candidate[1] > candidate[2]) { tmp = candidate[1]; candidate[1] = candidate[2]; candidate[2] = tmp; }
+        intra_pred_mode = rem_mode;
+        for (i = 0; i < 3; i++)
+            if (intra_pred_mode >= candidate[i])
+                intra_pred_mode++;
+    }
+
+    if (!size_in_pus)
+        size_in_pus = 1;
+    for (i = 0; i < size_in_pus; i++) {
+        for (j = 0; j < size_in_pus; j++) {
+            int px = x_pu + j;
+            int py = y_pu + i;
+            if (px < sps->min_pu_width && py < sps->min_pu_height)
+                d->tab_ipm[py * min_pu_width + px] = (stbv_u8)intra_pred_mode;
+        }
+    }
+    return intra_pred_mode;
+}
+
+#endif /* STB_HEVC_PRED_H */
+
+/* ===== stb_hevc_residual.h ===== */
+/*
+ * stb_hevc_residual.h - CABAC syntax helpers and residual coding.
+ */
+#ifndef STB_HEVC_RESIDUAL_H
+#define STB_HEVC_RESIDUAL_H
+
+
+#define STB_HEVC_SCAN_DIAG 0
+#define STB_HEVC_SCAN_HORIZ 1
+#define STB_HEVC_SCAN_VERT 2
+
+#define STB_HEVC_CABAC_GET(d, idx) \
+    stb_hevc_cabac_get(&(d)->cabac, &(d)->cstate.state[(idx)])
+
+static int stb_hevc_sao_merge_flag(struct stb_hevc_dec *d)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SAO_MERGE_FLAG_OFFSET);
+}
+
+static int stb_hevc_sao_type_idx(struct stb_hevc_dec *d)
+{
+    if (!STB_HEVC_CABAC_GET(d, STB_HEVC_SAO_TYPE_IDX_OFFSET))
+        return 0;
+    if (!stb_hevc_cabac_bypass(&d->cabac))
+        return 1; /* SAO_BAND */
+    return 2; /* SAO_EDGE */
+}
+
+static int stb_hevc_sao_band_position(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_bypass_bits(&d->cabac, 5);
+}
+
+static int stb_hevc_sao_offset_abs(struct stb_hevc_dec *d, int bit_depth)
+{
+    int bd = bit_depth < 10 ? bit_depth : 10;
+    int length = (1 << (bd - 5)) - 1;
+    int i = 0;
+    while (i < length && stb_hevc_cabac_bypass(&d->cabac))
+        i++;
+    return i;
+}
+
+static int stb_hevc_sao_offset_sign(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_bypass(&d->cabac);
+}
+
+static int stb_hevc_sao_eo_class(struct stb_hevc_dec *d)
+{
+    int ret = stb_hevc_cabac_bypass(&d->cabac) << 1;
+    ret |= stb_hevc_cabac_bypass(&d->cabac);
+    return ret;
+}
+
+static int stb_hevc_end_of_slice_flag(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_terminate(&d->cabac);
+}
+
+static int stb_hevc_cu_transquant_bypass_flag(struct stb_hevc_dec *d)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_CU_TRANSQUANT_BYPASS_FLAG_OFFSET);
+}
+
+static int stb_hevc_split_coding_unit_flag(struct stb_hevc_dec *d,
+                                           int x0, int y0, int ct_depth)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int inc = 0;
+    int depth_left = 0, depth_top = 0;
+    int x0b = x0 & ((1 << sps->log2_ctb_size) - 1);
+    int y0b = y0 & ((1 << sps->log2_ctb_size) - 1);
+    int x_cb = x0 >> sps->log2_min_cb_size;
+    int y_cb = y0 >> sps->log2_min_cb_size;
+    if (d->ctb_left_flag || x0b)
+        depth_left = d->tab_ct_depth[y_cb * sps->min_cb_width + x_cb - 1];
+    if (d->ctb_up_flag || y0b)
+        depth_top = d->tab_ct_depth[(y_cb - 1) * sps->min_cb_width + x_cb];
+    inc += (depth_left > ct_depth);
+    inc += (depth_top > ct_depth);
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SPLIT_CODING_UNIT_FLAG_OFFSET + inc);
+}
+
+static int stb_hevc_part_mode_decode(struct stb_hevc_dec *d, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET))
+        return 0; /* PART_2Nx2N */
+    if (log2_cb_size == sps->log2_min_cb_size) {
+        if (d->cu_pred_mode == STB_HEVC_MODE_INTRA)
+            return 3; /* PART_NxN */
+        if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 1))
+            return 1;
+        if (log2_cb_size == 3)
+            return 2;
+        if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 2))
+            return 2;
+        return 3;
+    }
+    if (!sps->amp_enabled) {
+        if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 1))
+            return 1;
+        return 2;
+    }
+    if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 1)) {
+        if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 3))
+            return 1;
+        if (stb_hevc_cabac_bypass(&d->cabac))
+            return 5;
+        return 4;
+    }
+    if (STB_HEVC_CABAC_GET(d, STB_HEVC_PART_MODE_OFFSET + 3))
+        return 2;
+    if (stb_hevc_cabac_bypass(&d->cabac))
+        return 7;
+    return 6;
+}
+
+static int stb_hevc_pcm_flag(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_terminate(&d->cabac) != 0;
+}
+
+static int stb_hevc_prev_intra_luma_pred_flag(struct stb_hevc_dec *d)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_PREV_INTRA_LUMA_PRED_FLAG_OFFSET);
+}
+
+static int stb_hevc_mpm_idx_decode(struct stb_hevc_dec *d)
+{
+    int i = 0;
+    while (i < 2 && stb_hevc_cabac_bypass(&d->cabac))
+        i++;
+    return i;
+}
+
+static int stb_hevc_rem_intra_luma_pred_mode(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_bypass_bits(&d->cabac, 5);
+}
+
+static int stb_hevc_intra_chroma_pred_mode_decode(struct stb_hevc_dec *d)
+{
+    int ret;
+    if (!STB_HEVC_CABAC_GET(d, STB_HEVC_INTRA_CHROMA_PRED_MODE_OFFSET))
+        return 4;
+    ret = stb_hevc_cabac_bypass(&d->cabac) << 1;
+    ret |= stb_hevc_cabac_bypass(&d->cabac);
+    return ret;
+}
+
+static int stb_hevc_split_transform_flag_decode(struct stb_hevc_dec *d,
+                                                int log2_trafo_size)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SPLIT_TRANSFORM_FLAG_OFFSET +
+                                5 - log2_trafo_size);
+}
+
+static int stb_hevc_cbf_cb_cr_decode(struct stb_hevc_dec *d, int trafo_depth)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_CBF_CB_CR_OFFSET + trafo_depth);
+}
+
+static int stb_hevc_cbf_luma_decode(struct stb_hevc_dec *d, int trafo_depth)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_CBF_LUMA_OFFSET + !trafo_depth);
+}
+
+static int stb_hevc_transform_skip_flag_decode(struct stb_hevc_dec *d, int c_idx)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_TRANSFORM_SKIP_FLAG_OFFSET + !!c_idx);
+}
+
+static int stb_hevc_cu_qp_delta_abs(struct stb_hevc_dec *d)
+{
+    int prefix = 0;
+    int suffix = 0;
+    int inc = 0;
+    while (prefix < 5 &&
+           STB_HEVC_CABAC_GET(d, STB_HEVC_CU_QP_DELTA_OFFSET + inc)) {
+        prefix++;
+        inc = 1;
+    }
+    if (prefix >= 5) {
+        int k = 0;
+        while (k < 7 && stb_hevc_cabac_bypass(&d->cabac)) {
+            suffix += 1 << k;
+            k++;
+        }
+        if (k == 7)
+            return 0;
+        while (k-- > 0)
+            suffix += stb_hevc_cabac_bypass(&d->cabac) << k;
+    }
+    return prefix + suffix;
+}
+
+static int stb_hevc_cu_qp_delta_sign_flag(struct stb_hevc_dec *d)
+{
+    return stb_hevc_cabac_bypass(&d->cabac);
+}
+
+static int stb_hevc_cu_chroma_qp_offset_flag(struct stb_hevc_dec *d)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_CU_CHROMA_QP_OFFSET_FLAG_OFFSET);
+}
+
+static int stb_hevc_cu_chroma_qp_offset_idx(struct stb_hevc_dec *d,
+                                            int list_len_minus1)
+{
+    int c_max = list_len_minus1 > 5 ? list_len_minus1 : 5;
+    int i = 0;
+    while (i < c_max &&
+           STB_HEVC_CABAC_GET(d, STB_HEVC_CU_CHROMA_QP_OFFSET_IDX_OFFSET))
+        i++;
+    return i;
+}
+
+static stbv_u32 stb_hevc_last_sig_coeff_prefix(struct stb_hevc_dec *d,
+                                               int c_idx, int log2_size,
+                                               int *last_x, int *last_y)
+{
+    int i;
+    int max = (log2_size << 1) - 1;
+    int ctx_offset, ctx_shift;
+    if (!c_idx) {
+        ctx_offset = 3 * (log2_size - 2) + ((log2_size - 1) >> 2);
+        ctx_shift = (log2_size + 1) >> 2;
+    } else {
+        ctx_offset = 15;
+        ctx_shift = log2_size - 2;
+    }
+    i = 0;
+    while (i < max &&
+           STB_HEVC_CABAC_GET(d, STB_HEVC_LAST_SIG_COEFF_X_PREFIX_OFFSET +
+                                 (i >> ctx_shift) + ctx_offset))
+        i++;
+    *last_x = i;
+    i = 0;
+    while (i < max &&
+           STB_HEVC_CABAC_GET(d, STB_HEVC_LAST_SIG_COEFF_Y_PREFIX_OFFSET +
+                                 (i >> ctx_shift) + ctx_offset))
+        i++;
+    *last_y = i;
+    return 0;
+}
+
+static int stb_hevc_last_sig_coeff_suffix(struct stb_hevc_dec *d,
+                                          int prefix)
+{
+    int i;
+    int length = (prefix >> 1) - 1;
+    int value = stb_hevc_cabac_bypass(&d->cabac);
+    for (i = 1; i < length; i++)
+        value = (value << 1) | stb_hevc_cabac_bypass(&d->cabac);
+    return value;
+}
+
+static int stb_hevc_sig_coeff_group_flag(struct stb_hevc_dec *d,
+                                         int c_idx, int ctx_cg)
+{
+    int inc = (ctx_cg < 1 ? ctx_cg : 1) + (c_idx > 0 ? 2 : 0);
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SIGNIFICANT_COEFF_GROUP_FLAG_OFFSET +
+                                 inc);
+}
+
+static int stb_hevc_sig_coeff_flag(struct stb_hevc_dec *d, int n,
+                                   int offset, const stbv_u8 *ctx_map)
+{
+    int inc = ctx_map[n] + offset;
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SIGNIFICANT_COEFF_FLAG_OFFSET + inc);
+}
+
+static int stb_hevc_sig_coeff_flag_0(struct stb_hevc_dec *d, int offset)
+{
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_SIGNIFICANT_COEFF_FLAG_OFFSET + offset);
+}
+
+static int stb_hevc_coeff_greater1(struct stb_hevc_dec *d, int c_idx, int inc)
+{
+    if (c_idx > 0)
+        inc += 16;
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_COEFF_ABS_LEVEL_GREATER1_FLAG_OFFSET +
+                                 inc);
+}
+
+static int stb_hevc_coeff_greater2(struct stb_hevc_dec *d, int c_idx, int inc)
+{
+    if (c_idx > 0)
+        inc += 4;
+    return STB_HEVC_CABAC_GET(d, STB_HEVC_COEFF_ABS_LEVEL_GREATER2_FLAG_OFFSET +
+                                 inc);
+}
+
+static int stb_hevc_coeff_abs_level_remaining(struct stb_hevc_dec *d,
+                                              int rice)
+{
+    int prefix = 0;
+    int suffix = 0;
+    int k;
+    if (rice < 0) rice = 0;
+    while (prefix < 31 && stb_hevc_cabac_bypass(&d->cabac))
+        prefix++;
+    if (prefix < 3) {
+        suffix = stb_hevc_cabac_bypass_bits(&d->cabac, rice);
+        return (prefix << rice) + suffix;
+    } else {
+        int prefix_minus3 = prefix - 3;
+        if (prefix == 31 || prefix_minus3 + rice > 22)
+            return 0;
+        k = prefix_minus3 + rice;
+        if (k > 16) {
+            suffix = stb_hevc_cabac_bypass_bits(&d->cabac, 16) << (k - 16);
+            suffix |= stb_hevc_cabac_bypass_bits(&d->cabac, k - 16);
+        } else if (k > 0) {
+            suffix = stb_hevc_cabac_bypass_bits(&d->cabac, k);
+        }
+        return (((1 << prefix_minus3) + 3 - 1) << rice) + suffix;
+    }
+}
+
+static void stb_hevc_transform_rdpcm(stbv_i16 *coeffs, int log2_size, int mode)
+{
+    int size = 1 << log2_size;
+    int x, y;
+    if (mode) {
+        coeffs += size;
+        for (y = 0; y < size - 1; y++) {
+            for (x = 0; x < size; x++)
+                coeffs[x] = (stbv_i16)(coeffs[x] + coeffs[x - size]);
+            coeffs += size;
+        }
+    } else {
+        for (y = 0; y < size; y++) {
+            for (x = 1; x < size; x++)
+                coeffs[x] = (stbv_i16)(coeffs[x] + coeffs[x - 1]);
+            coeffs += size;
+        }
+    }
+}
+
+static int stb_hevc_cu_qp_for_chroma(const struct stb_hevc_sps *sps,
+                                     int qp_y, int offset)
+{
+    static const int qp_c[14] = {
+        29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37
+    };
+    int qp_i = qp_y + offset;
+    int qp;
+    if (qp_i < -sps->qp_bd_offset) qp_i = -sps->qp_bd_offset;
+    if (qp_i > 57) qp_i = 57;
+    if (sps->chroma_format_idc == 1) {
+        if (qp_i < 30)
+            qp = qp_i;
+        else if (qp_i > 43)
+            qp = qp_i - 6;
+        else
+            qp = qp_c[qp_i - 30];
+    } else {
+        qp = qp_i;
+        if (qp > 51) qp = 51;
+    }
+    qp += sps->qp_bd_offset;
+    return qp;
+}
+
+static void stb_hevc_residual_coding(struct stb_hevc_dec *d,
+                                     int x0, int y0,
+                                     int log2_trafo_size,
+                                     int scan_idx, int c_idx)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int transform_skip_flag = 0;
+    int last_x, last_y;
+    int last_scan_pos;
+    int n_end;
+    int num_coeff = 0;
+    int greater1_ctx = 1;
+    int num_last_subset;
+    int max_xy, col_limit;
+    int x_cg_last_sig, y_cg_last_sig;
+    const stbv_u8 *scan_x_cg, *scan_y_cg, *scan_x_off, *scan_y_off;
+    int hshift = sps->hshift[c_idx];
+    int vshift = sps->vshift[c_idx];
+    int trafo_size = 1 << log2_trafo_size;
+    stbv_i16 coeffs[1024];
+    stbv_u8 sig_cg[8][8];
+    int i, n, m;
+    int qp, shift = 0, add = 0, scale = 0, scale_m = 16, dc_scale = 16;
+    const stbv_u8 *scale_matrix = 0;
+    int pred_mode_intra = (c_idx == 0) ? d->tu_intra_pred_mode :
+                                         d->tu_intra_pred_mode_c;
+    int explicit_rdpcm_flag = 0;
+    int explicit_rdpcm_dir_flag = 0;
+    stbv_u16 *dst;
+    int dst_stride;
+
+    (void)stb_hevc_last_sig_coeff_prefix;
+    memset(coeffs, 0, sizeof(coeffs));
+    memset(sig_cg, 0, sizeof(sig_cg));
+
+    if (c_idx == 0) {
+        qp = d->qp_y + sps->qp_bd_offset;
+    } else {
+        qp = d->qp_y + sps->qp_bd_offset;
+        (void)qp;
+    }
+
+    if (!d->cu_transquant_bypass_flag) {
+        static const stbv_u8 rem6[51 + 4 * 6 + 1] = {
+            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2,
+            3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5,
+            0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3,
+            4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3
+        };
+        static const stbv_u8 div6[51 + 4 * 6 + 1] = {
+            0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3,
+            3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6,
+            7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 10, 10, 10,
+            10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12
+        };
+        static const stbv_u8 level_scale[6] = { 40, 45, 51, 57, 64, 72 };
+        int qp_y = d->qp_y;
+
+        if (pps->transform_skip_enabled_flag &&
+            log2_trafo_size <= pps->log2_max_transform_skip_block_size)
+            transform_skip_flag = stb_hevc_transform_skip_flag_decode(d, c_idx);
+
+        if (c_idx == 0) {
+            qp = qp_y + sps->qp_bd_offset;
+        } else {
+            int offset;
+            if (c_idx == 1)
+                offset = pps->cb_qp_offset + d->sh.slice_cb_qp_offset +
+                         d->cu_qp_offset_cb;
+            else
+                offset = pps->cr_qp_offset + d->sh.slice_cr_qp_offset +
+                         d->cu_qp_offset_cr;
+            qp = stb_hevc_cu_qp_for_chroma(sps, qp_y, offset);
+        }
+        shift = sps->bit_depth + log2_trafo_size - 5;
+        add = 1 << (shift - 1);
+        if (qp < 0) qp = 0;
+        if (qp > 51 + 4 * 6) qp = 51 + 4 * 6;
+        scale = level_scale[rem6[qp]] << div6[qp];
+        scale_m = 16;
+        dc_scale = 16;
+        if (sps->scaling_list_enabled &&
+            !(transform_skip_flag && log2_trafo_size > 2)) {
+            const struct stb_hevc_scaling_list *sl =
+                pps->scaling_list_data_present_flag ?
+                &pps->scaling_list : &sps->scaling_list;
+            int matrix_id = 3 * (d->cu_pred_mode != STB_HEVC_MODE_INTRA) + c_idx;
+            scale_matrix = sl->sl[log2_trafo_size - 2][matrix_id];
+            if (log2_trafo_size >= 4)
+                dc_scale = sl->sl_dc[log2_trafo_size - 4][matrix_id];
+        }
+    }
+
+    if (d->cu_pred_mode != STB_HEVC_MODE_INTRA && sps->explicit_rdpcm_enabled &&
+        (transform_skip_flag || d->cu_transquant_bypass_flag)) {
+        explicit_rdpcm_flag = STB_HEVC_CABAC_GET(d,
+            STB_HEVC_EXPLICIT_RDPCM_FLAG_OFFSET + !!c_idx);
+        if (explicit_rdpcm_flag)
+            explicit_rdpcm_dir_flag = STB_HEVC_CABAC_GET(d,
+                STB_HEVC_EXPLICIT_RDPCM_DIR_FLAG_OFFSET + !!c_idx);
+    }
+
+    stb_hevc_last_sig_coeff_prefix(d, c_idx, log2_trafo_size, &last_x, &last_y);
+    if (last_x > 3) {
+        int suffix = stb_hevc_last_sig_coeff_suffix(d, last_x);
+        last_x = (1 << ((last_x >> 1) - 1)) * (2 + (last_x & 1)) + suffix;
+    }
+    if (last_y > 3) {
+        int suffix = stb_hevc_last_sig_coeff_suffix(d, last_y);
+        last_y = (1 << ((last_y >> 1) - 1)) * (2 + (last_y & 1)) + suffix;
+    }
+    if (scan_idx == STB_HEVC_SCAN_VERT) {
+        int t = last_x; last_x = last_y; last_y = t;
+    }
+    x_cg_last_sig = last_x >> 2;
+    y_cg_last_sig = last_y >> 2;
+
+    if (scan_idx == STB_HEVC_SCAN_DIAG) {
+        int lx = last_x & 3;
+        int ly = last_y & 3;
+        scan_x_off = stb_hevc_diag_scan4x4_x;
+        scan_y_off = stb_hevc_diag_scan4x4_y;
+        num_coeff = stb_hevc_diag_scan4x4_inv[ly][lx];
+        if (trafo_size == 4) {
+            scan_x_cg = stb_hevc_scan_1x1;
+            scan_y_cg = stb_hevc_scan_1x1;
+        } else if (trafo_size == 8) {
+            num_coeff += stb_hevc_diag_scan2x2_inv[y_cg_last_sig][x_cg_last_sig] << 4;
+            scan_x_cg = stb_hevc_diag_scan2x2_x;
+            scan_y_cg = stb_hevc_diag_scan2x2_y;
+        } else if (trafo_size == 16) {
+            num_coeff += stb_hevc_diag_scan4x4_inv[y_cg_last_sig][x_cg_last_sig] << 4;
+            scan_x_cg = stb_hevc_diag_scan4x4_x;
+            scan_y_cg = stb_hevc_diag_scan4x4_y;
+        } else {
+            num_coeff += stb_hevc_diag_scan8x8_inv[y_cg_last_sig][x_cg_last_sig] << 4;
+            scan_x_cg = stb_hevc_diag_scan8x8_x;
+            scan_y_cg = stb_hevc_diag_scan8x8_y;
+        }
+    } else if (scan_idx == STB_HEVC_SCAN_HORIZ) {
+        scan_x_cg = stb_hevc_horiz_scan2x2_x;
+        scan_y_cg = stb_hevc_horiz_scan2x2_y;
+        scan_x_off = stb_hevc_horiz_scan4x4_x;
+        scan_y_off = stb_hevc_horiz_scan4x4_y;
+        num_coeff = stb_hevc_horiz_scan8x8_inv[last_y][last_x];
+    } else {
+        scan_x_cg = stb_hevc_horiz_scan2x2_y;
+        scan_y_cg = stb_hevc_horiz_scan2x2_x;
+        scan_x_off = stb_hevc_horiz_scan4x4_y;
+        scan_y_off = stb_hevc_horiz_scan4x4_x;
+        num_coeff = stb_hevc_horiz_scan8x8_inv[last_x][last_y];
+    }
+    num_coeff++;
+    num_last_subset = (num_coeff - 1) >> 4;
+
+    max_xy = last_x > last_y ? last_x : last_y;
+    col_limit = last_x + last_y + 4;
+    if (max_xy < 4)
+        col_limit = col_limit < 4 ? col_limit : 4;
+    else if (max_xy < 8)
+        col_limit = col_limit < 8 ? col_limit : 8;
+    else if (max_xy < 12)
+        col_limit = col_limit < 24 ? col_limit : 24;
+
+
+    for (i = num_last_subset; i >= 0; i--) {
+        int x_cg, y_cg, x_c, y_c, pos;
+        int implicit_non_zero_coeff = 0;
+        stbv_s64 trans_coeff_level;
+        int prev_sig = 0;
+        int offset = i << 4;
+        int rice_init_local = 0;
+        stbv_u8 sig_flag_idx[16];
+        int nb_sig = 0;
+        const stbv_u8 *ctx_map_p;
+
+        x_cg = scan_x_cg[i];
+        y_cg = scan_y_cg[i];
+        if ((i < num_last_subset) && (i > 0)) {
+            int ctx_cg = 0;
+            if (x_cg < (1 << (log2_trafo_size - 2)) - 1)
+                ctx_cg += sig_cg[x_cg + 1][y_cg];
+            if (y_cg < (1 << (log2_trafo_size - 2)) - 1)
+                ctx_cg += sig_cg[x_cg][y_cg + 1];
+            sig_cg[x_cg][y_cg] =
+                (stbv_u8)stb_hevc_sig_coeff_group_flag(d, c_idx, ctx_cg);
+            implicit_non_zero_coeff = 1;
+        } else {
+            sig_cg[x_cg][y_cg] =
+                (stbv_u8)((x_cg == x_cg_last_sig && y_cg == y_cg_last_sig) ||
+                          (x_cg == 0 && y_cg == 0));
+        }
+        last_scan_pos = num_coeff - offset - 1;
+        if (i == num_last_subset) {
+            n_end = last_scan_pos - 1;
+            sig_flag_idx[0] = (stbv_u8)last_scan_pos;
+            nb_sig = 1;
+        } else {
+            n_end = 15;
+        }
+        if (x_cg < ((1 << log2_trafo_size) - 1) >> 2)
+            prev_sig = !!sig_cg[x_cg + 1][y_cg];
+        if (y_cg < ((1 << log2_trafo_size) - 1) >> 2)
+            prev_sig += (!!sig_cg[x_cg][y_cg + 1]) << 1;
+        if (sig_cg[x_cg][y_cg] && n_end >= 0) {
+            int scf_offset = 0;
+            int nb0;
+            if (sps->transform_skip_context_enabled &&
+                (transform_skip_flag || d->cu_transquant_bypass_flag)) {
+                ctx_map_p = &stb_hevc_ctx_idx_map[scan_idx][4 * 16];
+                if (c_idx == 0)
+                    scf_offset = 40;
+                else
+                    scf_offset = 14 + 27;
+            } else {
+                if (c_idx != 0)
+                    scf_offset = 27;
+                if (log2_trafo_size == 2) {
+                    ctx_map_p = &stb_hevc_ctx_idx_map[scan_idx][0];
+                } else {
+                    ctx_map_p = &stb_hevc_ctx_idx_map[scan_idx][(prev_sig + 1) << 4];
+                    if (c_idx == 0) {
+                        if (x_cg > 0 || y_cg > 0)
+                            scf_offset += 3;
+                        if (log2_trafo_size == 3)
+                            scf_offset += (scan_idx == STB_HEVC_SCAN_DIAG) ? 9 : 15;
+                        else
+                            scf_offset += 21;
+                    } else {
+                        if (log2_trafo_size == 3)
+                            scf_offset += 9;
+                        else
+                            scf_offset += 12;
+                    }
+                }
+            }
+            nb0 = nb_sig;
+            for (n = n_end; n > 0; n--) {
+                int sig = stb_hevc_sig_coeff_flag(d, n, scf_offset, ctx_map_p);
+                sig_flag_idx[nb_sig] = (stbv_u8)n;
+                nb_sig += sig;
+            }
+            if (nb_sig != nb0)
+                implicit_non_zero_coeff = 0;
+            if (implicit_non_zero_coeff == 0) {
+                if (sps->transform_skip_context_enabled &&
+                    (transform_skip_flag || d->cu_transquant_bypass_flag)) {
+                    if (c_idx == 0)
+                        scf_offset = 42;
+                    else
+                        scf_offset = 16 + 27;
+                } else {
+                    if (i == 0) {
+                        scf_offset = (c_idx == 0) ? 0 : 27;
+                    } else {
+                        scf_offset = 2 + scf_offset;
+                    }
+                }
+                sig_flag_idx[nb_sig] = 0;
+                nb_sig += stb_hevc_sig_coeff_flag_0(d, scf_offset);
+            } else {
+                sig_flag_idx[nb_sig] = 0;
+                nb_sig++;
+            }
+        }
+        n_end = nb_sig;
+        if (n_end) {
+            int first_nz_pos_in_cg;
+            int last_nz_pos_in_cg;
+            int c_rice_param = 0;
+            int first_greater1_coeff_idx = -1;
+            stbv_u8 greater1_flag[8];
+            stbv_u16 coeff_sign_flag = 0;
+            int sum_abs = 0;
+            int sign_hidden;
+            int sb_type = 0;
+            int gt1_mask = 0;
+            int ctx_set = (i > 0 && c_idx == 0) ? 2 : 0;
+
+            if (sps->persistent_rice_adaptation_enabled) {
+                if (!transform_skip_flag && !d->cu_transquant_bypass_flag)
+                    sb_type = 2 * (c_idx == 0 ? 1 : 0);
+                else
+                    sb_type = 2 * (c_idx == 0 ? 1 : 0) + 1;
+                c_rice_param = d->cstate.stat_coeff[sb_type] / 4;
+            }
+            if (!(i == num_last_subset) && greater1_ctx == 0)
+                ctx_set++;
+            greater1_ctx = 1;
+            last_nz_pos_in_cg = sig_flag_idx[0];
+            for (m = 0; m < (n_end > 8 ? 8 : n_end); m++) {
+                int inc = (ctx_set << 2) + greater1_ctx;
+                int flag = stb_hevc_coeff_greater1(d, c_idx, inc);
+                greater1_flag[m] = (stbv_u8)flag;
+                gt1_mask |= flag << m;
+                greater1_ctx = (greater1_ctx +
+                                (int)(((unsigned)greater1_ctx - 1U) < 2U)) &
+                               (flag - 1);
+            }
+            if (gt1_mask) {
+                int t = 0;
+                while (!(gt1_mask & (1 << t)))
+                    t++;
+                first_greater1_coeff_idx = t;
+            }
+            first_nz_pos_in_cg = sig_flag_idx[n_end - 1];
+            if (d->cu_transquant_bypass_flag ||
+                (d->cu_pred_mode == STB_HEVC_MODE_INTRA &&
+                 sps->implicit_rdpcm_enabled && transform_skip_flag &&
+                 (pred_mode_intra == 10 || pred_mode_intra == 26)) ||
+                explicit_rdpcm_flag)
+                sign_hidden = 0;
+            else
+                sign_hidden = (last_nz_pos_in_cg - first_nz_pos_in_cg >= 4);
+
+            if (first_greater1_coeff_idx != -1) {
+                greater1_flag[first_greater1_coeff_idx] =
+                    (stbv_u8)(greater1_flag[first_greater1_coeff_idx] +
+                              stb_hevc_coeff_greater2(d, c_idx, ctx_set));
+            }
+            if (!pps->sign_data_hiding_flag || !sign_hidden) {
+                coeff_sign_flag = (stbv_u32)stb_hevc_cabac_bypass_bits(&d->cabac,
+                                                                       nb_sig);
+                coeff_sign_flag <<= (16 - nb_sig);
+            } else {
+                coeff_sign_flag = (stbv_u32)stb_hevc_cabac_bypass_bits(&d->cabac,
+                                                                       nb_sig - 1);
+                coeff_sign_flag <<= (16 - (nb_sig - 1));
+            }
+            for (m = 0; m < n_end; m++) {
+                stbv_s64 sign;
+                n = sig_flag_idx[m];
+                x_c = (x_cg << 2) + scan_x_off[n];
+                y_c = (y_cg << 2) + scan_y_off[n];
+                if (m < 8) {
+                    trans_coeff_level = 1 + greater1_flag[m];
+                    if (trans_coeff_level ==
+                        ((m == first_greater1_coeff_idx) ? 3 : 2)) {
+                        int rem = stb_hevc_coeff_abs_level_remaining(d, c_rice_param);
+                        trans_coeff_level += rem;
+                        if (trans_coeff_level > (3 << c_rice_param))
+                            c_rice_param = c_rice_param + 1;
+                        if (c_rice_param > (sps->persistent_rice_adaptation_enabled ?
+                                            16 + 6 : 4))
+                            c_rice_param = sps->persistent_rice_adaptation_enabled ?
+                                           16 + 6 : 4;
+                        if (sps->persistent_rice_adaptation_enabled && !rice_init_local) {
+                            int c_rice_p_init = d->cstate.stat_coeff[sb_type] / 4;
+                            if (rem >= (3 << c_rice_p_init))
+                                d->cstate.stat_coeff[sb_type]++;
+                            else if (2 * rem < (1 << c_rice_p_init))
+                                if (d->cstate.stat_coeff[sb_type] > 0)
+                                    d->cstate.stat_coeff[sb_type]--;
+                            rice_init_local = 1;
+                        }
+                    }
+                } else {
+                    int rem = stb_hevc_coeff_abs_level_remaining(d, c_rice_param);
+                    trans_coeff_level = 1 + rem;
+                    if (trans_coeff_level > (3 << c_rice_param))
+                        c_rice_param = c_rice_param + 1;
+                    if (c_rice_param > (sps->persistent_rice_adaptation_enabled ?
+                                        16 + 6 : 4))
+                        c_rice_param = sps->persistent_rice_adaptation_enabled ?
+                                       16 + 6 : 4;
+                    if (sps->persistent_rice_adaptation_enabled && !rice_init_local) {
+                        int c_rice_p_init = d->cstate.stat_coeff[sb_type] / 4;
+                        if (rem >= (3 << c_rice_p_init))
+                            d->cstate.stat_coeff[sb_type]++;
+                        else if (2 * rem < (1 << c_rice_p_init))
+                            if (d->cstate.stat_coeff[sb_type] > 0)
+                                d->cstate.stat_coeff[sb_type]--;
+                        rice_init_local = 1;
+                    }
+                }
+                if (pps->sign_data_hiding_flag && sign_hidden) {
+                    sum_abs += (int)trans_coeff_level;
+                    if (n == first_nz_pos_in_cg && (sum_abs & 1))
+                        trans_coeff_level = -trans_coeff_level;
+                }
+                sign = -(stbv_s64)(coeff_sign_flag >> 15);
+                trans_coeff_level = (trans_coeff_level ^ sign) - sign;
+                coeff_sign_flag <<= 1;
+                if (!d->cu_transquant_bypass_flag) {
+                    if (sps->scaling_list_enabled &&
+                        !(transform_skip_flag && log2_trafo_size > 2)) {
+                        if (y_c || x_c || log2_trafo_size < 4) {
+                            switch (log2_trafo_size) {
+                            case 3: pos = (y_c << 3) + x_c; break;
+                            case 4: pos = ((y_c >> 1) << 3) + (x_c >> 1); break;
+                            case 5: pos = ((y_c >> 2) << 3) + (x_c >> 2); break;
+                            default: pos = (y_c << 2) + x_c; break;
+                            }
+                            scale_m = scale_matrix[pos];
+                        } else {
+                            scale_m = dc_scale;
+                        }
+                    }
+                    trans_coeff_level = (trans_coeff_level * scale * scale_m + add) >> shift;
+                    if (trans_coeff_level > 32767) trans_coeff_level = 32767;
+                    if (trans_coeff_level < -32768) trans_coeff_level = -32768;
+                }
+                coeffs[y_c * trafo_size + x_c] = (stbv_i16)trans_coeff_level;
+            }
+        }
+    }
+
+    if (d->cu_transquant_bypass_flag) {
+        if (explicit_rdpcm_flag ||
+            (sps->implicit_rdpcm_enabled &&
+             (pred_mode_intra == 10 || pred_mode_intra == 26))) {
+            int mode = sps->implicit_rdpcm_enabled ?
+                       (pred_mode_intra == 26) : explicit_rdpcm_dir_flag;
+            stb_hevc_transform_rdpcm(coeffs, log2_trafo_size, mode);
+        }
+    } else if (transform_skip_flag) {
+        if (sps->transform_skip_rotation_enabled && log2_trafo_size == 2 &&
+            d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+            for (i = 0; i < 8; i++) {
+                stbv_i16 t = coeffs[i];
+                coeffs[i] = coeffs[16 - i - 1];
+                coeffs[16 - i - 1] = t;
+            }
+        }
+        stb_hevc_dequant_transform_skip(coeffs, log2_trafo_size, sps->bit_depth);
+        if (explicit_rdpcm_flag ||
+            (sps->implicit_rdpcm_enabled &&
+             d->cu_pred_mode == STB_HEVC_MODE_INTRA &&
+             (pred_mode_intra == 10 || pred_mode_intra == 26))) {
+            int mode = explicit_rdpcm_flag ? explicit_rdpcm_dir_flag :
+                       (pred_mode_intra == 26);
+            stb_hevc_transform_rdpcm(coeffs, log2_trafo_size, mode);
+        }
+    } else if (d->cu_pred_mode == STB_HEVC_MODE_INTRA && c_idx == 0 &&
+               log2_trafo_size == 2) {
+        stb_hevc_transform_4x4_luma(coeffs, sps->bit_depth);
+    } else {
+        if (max_xy == 0)
+            stb_hevc_idct_dc(coeffs, log2_trafo_size, sps->bit_depth);
+        else
+            stb_hevc_idct(coeffs, log2_trafo_size, col_limit, sps->bit_depth);
+    }
+
+    dst_stride = d->stride[c_idx];
+    dst = d->plane[c_idx] + (y0 >> vshift) * dst_stride + (x0 >> hshift);
+    for (i = 0; i < trafo_size; i++) {
+        int xx;
+        for (xx = 0; xx < trafo_size; xx++) {
+            int v = (int)dst[i * dst_stride + xx] +
+                    (int)coeffs[i * trafo_size + xx];
+            dst[i * dst_stride + xx] =
+                (stbv_u16)stb_hevc_clip_pixel(v, sps->bit_depth);
+        }
+    }
+}
+
+#endif /* STB_HEVC_RESIDUAL_H */
+
+/* ===== stb_hevc_filter.h ===== */
+/*
+ * stb_hevc_filter.h - HEVC deblocking and sample adaptive offset filters.
+ */
+#ifndef STB_HEVC_FILTER_H
+#define STB_HEVC_FILTER_H
+
+
+static int stb_hevc_clip_int(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int stb_hevc_abs(int v)
+{
+    return v < 0 ? -v : v;
+}
+
+/* ---- deblocking ---- */
+
+static void stb_hevc_lf_luma_strong(stbv_u16 *pix, int xstride, int ystride,
+                                    int tc, int bd)
+{
+    int d;
+    int maxv = (1 << bd) - 1;
+    for (d = 0; d < 4; d++) {
+        int p3 = pix[-4 * xstride];
+        int p2 = pix[-3 * xstride];
+        int p1 = pix[-2 * xstride];
+        int p0 = pix[-1 * xstride];
+        int q0 = pix[0];
+        int q1 = pix[1 * xstride];
+        int q2 = pix[2 * xstride];
+        int q3 = pix[3 * xstride];
+        int v;
+        v = p0 + stb_hevc_clip_int(((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) - p0, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[-1 * xstride] = (stbv_u16)v;
+        v = p1 + stb_hevc_clip_int(((p2 + p1 + p0 + q0 + 2) >> 2) - p1, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[-2 * xstride] = (stbv_u16)v;
+        v = p2 + stb_hevc_clip_int(((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) - p2, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[-3 * xstride] = (stbv_u16)v;
+        v = q0 + stb_hevc_clip_int(((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) - q0, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[0] = (stbv_u16)v;
+        v = q1 + stb_hevc_clip_int(((p0 + q0 + q1 + q2 + 2) >> 2) - q1, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[1 * xstride] = (stbv_u16)v;
+        v = q2 + stb_hevc_clip_int(((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) - q2, -tc, tc);
+        v = stb_hevc_clip_int(v, 0, maxv);
+        pix[2 * xstride] = (stbv_u16)v;
+        pix += ystride;
+    }
+}
+
+static void stb_hevc_lf_luma_weak(stbv_u16 *pix, int xstride, int ystride,
+                                  int tc, int nd_p, int nd_q,
+                                  int no_p, int no_q, int bd)
+{
+    int d;
+    int tc_2 = tc >> 1;
+    int maxv = (1 << bd) - 1;
+    for (d = 0; d < 4; d++) {
+        int p2 = pix[-3 * xstride];
+        int p1 = pix[-2 * xstride];
+        int p0 = pix[-1 * xstride];
+        int q0 = pix[0];
+        int q1 = pix[1 * xstride];
+        int q2 = pix[2 * xstride];
+        int delta0 = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
+        if (stb_hevc_abs(delta0) < 10 * tc) {
+            delta0 = stb_hevc_clip_int(delta0, -tc, tc);
+            if (!no_p) {
+                int v = p0 + delta0;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                pix[-1 * xstride] = (stbv_u16)v;
+            }
+            if (!no_q) {
+                int v = q0 - delta0;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                pix[0] = (stbv_u16)v;
+            }
+            if (!no_p && nd_p > 1) {
+                int deltap1 = stb_hevc_clip_int((((p2 + p0 + 1) >> 1) - p1 + delta0) >> 1,
+                                                -tc_2, tc_2);
+                int v = p1 + deltap1;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                pix[-2 * xstride] = (stbv_u16)v;
+            }
+            if (!no_q && nd_q > 1) {
+                int deltaq1 = stb_hevc_clip_int((((q2 + q0 + 1) >> 1) - q1 - delta0) >> 1,
+                                                -tc_2, tc_2);
+                int v = q1 + deltaq1;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                pix[1 * xstride] = (stbv_u16)v;
+            }
+        }
+        pix += ystride;
+    }
+}
+
+static void stb_hevc_lf_luma(stbv_u16 *pix, int xstride, int ystride,
+                             int beta, const int tc_arr[2],
+                             const int no_p[2], const int no_q[2], int bd)
+{
+    int j;
+    beta <<= bd - 8;
+    for (j = 0; j < 2; j++) {
+        stbv_u16 *p = pix + j * 4 * ystride;
+        int d0, d3, dp0, dq0, dp3, dq3;
+        int tc = tc_arr[j] << (bd - 8);
+        int np = no_p[j];
+        int nq = no_q[j];
+        dp0 = stb_hevc_abs((int)p[-3 * xstride] - 2 * (int)p[-2 * xstride] +
+                           (int)p[-1 * xstride]);
+        dq0 = stb_hevc_abs((int)p[2 * xstride] - 2 * (int)p[1 * xstride] +
+                           (int)p[0]);
+        dp3 = stb_hevc_abs((int)p[-3 * xstride + 3 * ystride] -
+                           2 * (int)p[-2 * xstride + 3 * ystride] +
+                           (int)p[-1 * xstride + 3 * ystride]);
+        dq3 = stb_hevc_abs((int)p[2 * xstride + 3 * ystride] -
+                           2 * (int)p[1 * xstride + 3 * ystride] +
+                           (int)p[3 * ystride]);
+        d0 = dp0 + dq0;
+        d3 = dp3 + dq3;
+        if (d0 + d3 < beta) {
+            int beta_3 = beta >> 3;
+            int beta_2 = beta >> 2;
+            int tc25 = ((tc * 5 + 1) >> 1);
+            int strong =
+                stb_hevc_abs((int)p[-4 * xstride] - (int)p[-1 * xstride]) +
+                stb_hevc_abs((int)p[3 * xstride] - (int)p[0]) < beta_3 &&
+                stb_hevc_abs((int)p[-1 * xstride] - (int)p[0]) < tc25 &&
+                stb_hevc_abs((int)p[-4 * xstride + 3 * ystride] -
+                             (int)p[-1 * xstride + 3 * ystride]) +
+                stb_hevc_abs((int)p[3 * xstride + 3 * ystride] -
+                             (int)p[3 * ystride]) < beta_3 &&
+                stb_hevc_abs((int)p[-1 * xstride + 3 * ystride] -
+                             (int)p[3 * ystride]) < tc25 &&
+                (d0 << 1) < beta_2 && (d3 << 1) < beta_2;
+            if (strong) {
+                stb_hevc_lf_luma_strong(p, xstride, ystride, tc << 1, bd);
+            } else {
+                int nd_p = 1, nd_q = 1;
+                if (dp0 + dp3 < ((beta + (beta >> 1)) >> 3))
+                    nd_p = 2;
+                if (dq0 + dq3 < ((beta + (beta >> 1)) >> 3))
+                    nd_q = 2;
+                stb_hevc_lf_luma_weak(p, xstride, ystride, tc, nd_p, nd_q,
+                                      np, nq, bd);
+            }
+        }
+    }
+}
+
+static void stb_hevc_lf_chroma(stbv_u16 *pix, int xstride, int ystride,
+                               const int tc_arr[2],
+                               const int no_p[2], const int no_q[2], int bd)
+{
+    int j;
+    int maxv = (1 << bd) - 1;
+    for (j = 0; j < 2; j++) {
+        stbv_u16 *p = pix + j * 4 * ystride;
+        int tc = tc_arr[j] << (bd - 8);
+        int np = no_p[j];
+        int nq = no_q[j];
+        int d;
+        if (tc <= 0)
+            continue;
+        for (d = 0; d < 4; d++) {
+            int p1 = p[-2 * xstride];
+            int p0 = p[-1 * xstride];
+            int q0 = p[0];
+            int q1 = p[1 * xstride];
+            int delta0 = stb_hevc_clip_int((((q0 - p0) * 4) + p1 - q1 + 4) >> 3,
+                                           -tc, tc);
+            if (!np) {
+                int v = p0 + delta0;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                p[-1 * xstride] = (stbv_u16)v;
+            }
+            if (!nq) {
+                int v = q0 - delta0;
+                v = stb_hevc_clip_int(v, 0, maxv);
+                p[0] = (stbv_u16)v;
+            }
+            p += ystride;
+        }
+    }
+}
+
+static int stb_hevc_chroma_tc(const struct stb_hevc_pps *pps,
+                              const struct stb_hevc_sps *sps,
+                              int qp_y, int c_idx, int tc_offset)
+{
+    static const int qp_c[14] = {
+        29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37
+    };
+    int offset = (c_idx == 1) ? pps->cb_qp_offset : pps->cr_qp_offset;
+    int qp_i = stb_hevc_clip_int(qp_y + offset, 0, 57);
+    int qp;
+    int idxt;
+    if (sps->chroma_format_idc == 1) {
+        if (qp_i < 30)
+            qp = qp_i;
+        else if (qp_i > 43)
+            qp = qp_i - 6;
+        else
+            qp = qp_c[qp_i - 30];
+    } else {
+        qp = stb_hevc_clip_int(qp_i, 0, 51);
+    }
+    idxt = stb_hevc_clip_int(qp + 2 + tc_offset, 0, 53);
+    return stb_hevc_tctable[idxt];
+}
+
+static int stb_hevc_get_qpy(struct stb_hevc_dec *d, int x, int y)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int x_cb = x >> sps->log2_min_cb_size;
+    int y_cb = y >> sps->log2_min_cb_size;
+    return d->qp_y_tab[x_cb + y_cb * sps->min_cb_width];
+}
+
+static int stb_hevc_get_pcm(struct stb_hevc_dec *d, int x, int y)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int x_pu, y_pu;
+    if (x < 0 || y < 0)
+        return 2;
+    x_pu = x >> sps->log2_min_pu_size;
+    y_pu = y >> sps->log2_min_pu_size;
+    if (x_pu >= sps->min_pu_width || y_pu >= sps->min_pu_height)
+        return 2;
+    return d->is_pcm[y_pu * sps->min_pu_width + x_pu];
+}
+
+static void stb_hevc_deblocking_filter_ctb(struct stb_hevc_dec *d,
+                                           int x0, int y0)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int log2_ctb = sps->log2_ctb_size;
+    int ctb_size = 1 << log2_ctb;
+    int x_end, x_end2, y_end;
+    int ctb;
+    int cur_tc_offset, cur_beta_offset;
+    int left_tc_offset, left_beta_offset;
+    int pcmf;
+    int y, x;
+    int luma_tc[2], tc[2];
+    int no_p[2], no_q[2];
+    int chroma, h, v;
+
+    ctb = (x0 >> log2_ctb) + (y0 >> log2_ctb) * sps->ctb_width;
+    cur_tc_offset = d->deblock_tc[ctb];
+    cur_beta_offset = d->deblock_beta[ctb];
+    if (x0) {
+        left_tc_offset = d->deblock_tc[ctb - 1];
+        left_beta_offset = d->deblock_beta[ctb - 1];
+    } else {
+        left_tc_offset = 0;
+        left_beta_offset = 0;
+    }
+    pcmf = ((sps->pcm_enabled && sps->pcm_loop_filter_disabled) ||
+            pps->transquant_bypass_enable_flag) ? 1 : 0;
+    x_end = x0 + ctb_size;
+    if (x_end > sps->width) x_end = sps->width;
+    y_end = y0 + ctb_size;
+    if (y_end > sps->height) y_end = sps->height;
+    x_end2 = x_end;
+    if (x_end2 != sps->width)
+        x_end2 -= 8;
+
+    for (y = y0; y < y_end; y += 8) {
+        int tc_offset = cur_tc_offset;
+        int beta_offset = cur_beta_offset;
+        for (x = x0 ? x0 : 8; x < x_end; x += 8) {
+            int bs0 = d->vertical_bs[(x >> 2) + (y >> 2) * d->bs_width];
+            int bs1 = d->vertical_bs[(x >> 2) + ((y + 4) >> 2) * d->bs_width];
+            if (bs0 || bs1) {
+                int qp = (stb_hevc_get_qpy(d, x - 1, y) +
+                          stb_hevc_get_qpy(d, x, y) + 1) >> 1;
+                int beta = stb_hevc_betatable[stb_hevc_clip_int(qp + beta_offset, 0, 51)];
+                int tcidx;
+                tcidx = stb_hevc_clip_int(qp + 2 * (bs0 - 1) + (tc_offset & -2), 0, 53);
+                tc[0] = bs0 ? stb_hevc_tctable[tcidx] : 0;
+                tcidx = stb_hevc_clip_int(qp + 2 * (bs1 - 1) + (tc_offset & -2), 0, 53);
+                tc[1] = bs1 ? stb_hevc_tctable[tcidx] : 0;
+                no_p[0] = no_p[1] = 0;
+                no_q[0] = no_q[1] = 0;
+                if (pcmf) {
+                    no_p[0] = stb_hevc_get_pcm(d, x - 1, y);
+                    no_p[1] = stb_hevc_get_pcm(d, x - 1, y + 4);
+                    no_q[0] = stb_hevc_get_pcm(d, x, y);
+                    no_q[1] = stb_hevc_get_pcm(d, x, y + 4);
+                }
+                stb_hevc_lf_luma(d->plane[0] + y * d->stride[0] + x,
+                                 1, d->stride[0], beta, tc, no_p, no_q,
+                                 sps->bit_depth);
+            }
+        }
+        if (!y)
+            continue;
+        for (x = x0 ? x0 - 8 : 0; x < x_end2; x += 8) {
+            int bs0 = d->horizontal_bs[(x >> 2) + (y >> 2) * d->bs_width];
+            int bs1 = d->horizontal_bs[((x + 4) >> 2) + (y >> 2) * d->bs_width];
+            if (bs0 || bs1) {
+                int qp = (stb_hevc_get_qpy(d, x, y - 1) +
+                          stb_hevc_get_qpy(d, x, y) + 1) >> 1;
+                int tco = x >= x0 ? cur_tc_offset : left_tc_offset;
+                int bo = x >= x0 ? cur_beta_offset : left_beta_offset;
+                int beta = stb_hevc_betatable[stb_hevc_clip_int(qp + bo, 0, 51)];
+                int tcidx;
+                tcidx = stb_hevc_clip_int(qp + 2 * (bs0 - 1) + (tco & -2), 0, 53);
+                tc[0] = bs0 ? stb_hevc_tctable[tcidx] : 0;
+                tcidx = stb_hevc_clip_int(qp + 2 * (bs1 - 1) + (tco & -2), 0, 53);
+                tc[1] = bs1 ? stb_hevc_tctable[tcidx] : 0;
+                no_p[0] = no_p[1] = 0;
+                no_q[0] = no_q[1] = 0;
+                if (pcmf) {
+                    no_p[0] = stb_hevc_get_pcm(d, x, y - 1);
+                    no_p[1] = stb_hevc_get_pcm(d, x + 4, y - 1);
+                    no_q[0] = stb_hevc_get_pcm(d, x, y);
+                    no_q[1] = stb_hevc_get_pcm(d, x + 4, y);
+                }
+                stb_hevc_lf_luma(d->plane[0] + y * d->stride[0] + x,
+                                 d->stride[0], 1, beta, tc, no_p, no_q,
+                                 sps->bit_depth);
+            }
+        }
+    }
+
+    if (sps->chroma_format_idc) {
+        for (chroma = 1; chroma <= 2; chroma++) {
+            h = 1 << sps->hshift[chroma];
+            v = 1 << sps->vshift[chroma];
+            for (y = y0; y < y_end; y += 8 * v) {
+                for (x = x0 ? x0 : 8 * h; x < x_end; x += 8 * h) {
+                    int bs0 = d->vertical_bs[(x >> 2) + (y >> 2) * d->bs_width];
+                    int bs1 = d->vertical_bs[(x >> 2) + ((y + 4 * v) >> 2) * d->bs_width];
+                    if (bs0 == 2 || bs1 == 2) {
+                        int qp0 = (stb_hevc_get_qpy(d, x - 1, y) +
+                                   stb_hevc_get_qpy(d, x, y) + 1) >> 1;
+                        int qp1 = (stb_hevc_get_qpy(d, x - 1, y + 4 * v) +
+                                   stb_hevc_get_qpy(d, x, y + 4 * v) + 1) >> 1;
+                        luma_tc[0] = (bs0 == 2) ? stb_hevc_chroma_tc(pps, sps, qp0, chroma, cur_tc_offset) : 0;
+                        luma_tc[1] = (bs1 == 2) ? stb_hevc_chroma_tc(pps, sps, qp1, chroma, cur_tc_offset) : 0;
+                        no_p[0] = no_p[1] = 0;
+                        no_q[0] = no_q[1] = 0;
+                        if (pcmf) {
+                            no_p[0] = stb_hevc_get_pcm(d, x - 1, y);
+                            no_p[1] = stb_hevc_get_pcm(d, x - 1, y + 4 * v);
+                            no_q[0] = stb_hevc_get_pcm(d, x, y);
+                            no_q[1] = stb_hevc_get_pcm(d, x, y + 4 * v);
+                        }
+                        stb_hevc_lf_chroma(
+                            d->plane[chroma] +
+                            (y >> sps->vshift[chroma]) * d->stride[chroma] +
+                            (x >> sps->hshift[chroma]),
+                            1, d->stride[chroma], luma_tc, no_p, no_q,
+                            sps->bit_depth);
+                    }
+                }
+                if (!y)
+                    continue;
+                x_end2 = x_end;
+                if (x_end != sps->width)
+                    x_end2 = x_end - 8 * h;
+                for (x = x0 ? x0 - 8 * h : 0; x < x_end2; x += 8 * h) {
+                    int bs0 = d->horizontal_bs[(x >> 2) + (y >> 2) * d->bs_width];
+                    int bs1 = d->horizontal_bs[((x + 4 * h) >> 2) + (y >> 2) * d->bs_width];
+                    if (bs0 == 2 || bs1 == 2) {
+                        int off = x >= x0 ? cur_tc_offset : left_tc_offset;
+                        int qp0 = 0, qp1 = 0;
+                        if (bs0 == 2)
+                            qp0 = (stb_hevc_get_qpy(d, x, y - 1) +
+                                   stb_hevc_get_qpy(d, x, y) + 1) >> 1;
+                        if (bs1 == 2)
+                            qp1 = (stb_hevc_get_qpy(d, x + 4 * h, y - 1) +
+                                   stb_hevc_get_qpy(d, x + 4 * h, y) + 1) >> 1;
+                        luma_tc[0] = bs0 == 2 ? stb_hevc_chroma_tc(pps, sps, qp0, chroma, off) : 0;
+                        luma_tc[1] = bs1 == 2 ? stb_hevc_chroma_tc(pps, sps, qp1, chroma, off) : 0;
+                        no_p[0] = no_p[1] = 0;
+                        no_q[0] = no_q[1] = 0;
+                        if (pcmf) {
+                            no_p[0] = stb_hevc_get_pcm(d, x, y - 1);
+                            no_p[1] = stb_hevc_get_pcm(d, x + 4 * h, y - 1);
+                            no_q[0] = stb_hevc_get_pcm(d, x, y);
+                            no_q[1] = stb_hevc_get_pcm(d, x + 4 * h, y);
+                        }
+                        stb_hevc_lf_chroma(
+                            d->plane[chroma] +
+                            (y >> sps->vshift[chroma]) * d->stride[chroma] +
+                            (x >> sps->hshift[chroma]),
+                            d->stride[chroma], 1, luma_tc, no_p, no_q,
+                            sps->bit_depth);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---- SAO ---- */
+
+static void stb_hevc_parse_sao_params(struct stb_hevc_dec *d, int rx, int ry)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    struct stb_hevc_sao_params *sao =
+        &d->sao[ry * sps->ctb_width + rx];
+    int merge_left = 0, merge_up = 0;
+    int c_idx, i;
+    if (d->sh.slice_sao_flag[0] || d->sh.slice_sao_flag[1]) {
+        if (rx > 0 && d->ctb_left_flag)
+            merge_left = stb_hevc_sao_merge_flag(d);
+        if (ry > 0 && !merge_left && d->ctb_up_flag)
+            merge_up = stb_hevc_sao_merge_flag(d);
+    }
+    if (merge_left || merge_up) {
+        if (merge_left)
+            *sao = d->sao[ry * sps->ctb_width + rx - 1];
+        else
+            *sao = d->sao[(ry - 1) * sps->ctb_width + rx];
+        return;
+    }
+    memset(sao, 0, sizeof(*sao));
+    for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++) {
+        int scale = (c_idx == 0) ? pps->log2_sao_offset_scale_luma :
+                                   pps->log2_sao_offset_scale_chroma;
+        if (!d->sh.slice_sao_flag[c_idx]) {
+            sao->type_idx[c_idx] = 0;
+            continue;
+        }
+        if (c_idx == 2) {
+            sao->type_idx[2] = sao->type_idx[1];
+            sao->eo_class[2] = sao->eo_class[1];
+        } else {
+            sao->type_idx[c_idx] = stb_hevc_sao_type_idx(d);
+        }
+        if (sao->type_idx[c_idx] == 0)
+            continue;
+        for (i = 0; i < 4; i++)
+            sao->offset_abs[c_idx][i] =
+                stb_hevc_sao_offset_abs(d, sps->bit_depth);
+        if (sao->type_idx[c_idx] == 1) {
+            for (i = 0; i < 4; i++) {
+                if (sao->offset_abs[c_idx][i])
+                    sao->offset_sign[c_idx][i] = stb_hevc_sao_offset_sign(d);
+                else
+                    sao->offset_sign[c_idx][i] = 0;
+            }
+            sao->band_position[c_idx] = stb_hevc_sao_band_position(d);
+        } else if (c_idx != 2) {
+            sao->eo_class[c_idx] = stb_hevc_sao_eo_class(d);
+        }
+        sao->offset_val[c_idx][0] = 0;
+        for (i = 0; i < 4; i++) {
+            int val = sao->offset_abs[c_idx][i];
+            if (sao->type_idx[c_idx] == 2) {
+                if (i > 1)
+                    val = -val;
+            } else if (sao->offset_sign[c_idx][i]) {
+                val = -val;
+            }
+            sao->offset_val[c_idx][i + 1] = val << scale;
+        }
+    }
+}
+
+static int stb_hevc_sao_cmp(int a, int b)
+{
+    return (a > b) - (a < b);
+}
+
+static void stb_hevc_sao_filter_ctb(struct stb_hevc_dec *d,
+                                    int x_ctb, int y_ctb)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    struct stb_hevc_sao_params *sao =
+        &d->sao[y_ctb * sps->ctb_width + x_ctb];
+    int c_count = sps->chroma_format_idc ? 3 : 1;
+    int pcmf = ((sps->pcm_enabled && sps->pcm_loop_filter_disabled) ||
+                pps->transquant_bypass_enable_flag) ? 1 : 0;
+    int c_idx;
+    for (c_idx = 0; c_idx < c_count; c_idx++) {
+        int type = sao->type_idx[c_idx];
+        int hshift = sps->hshift[c_idx];
+        int vshift = sps->vshift[c_idx];
+        int pw = d->plane_w[c_idx];
+        int ph = d->plane_h[c_idx];
+        int stride = d->stride[c_idx];
+        int x0 = (x_ctb << sps->log2_ctb_size) >> hshift;
+        int y0 = (y_ctb << sps->log2_ctb_size) >> vshift;
+        int width = (1 << (sps->log2_ctb_size - hshift));
+        int height = (1 << (sps->log2_ctb_size - vshift));
+        stbv_u16 *dst;
+        const stbv_u16 *src;
+        int xx, yy;
+        if (width > pw - x0) width = pw - x0;
+        if (height > ph - y0) height = ph - y0;
+        if (width <= 0 || height <= 0 || type == 0)
+            continue;
+        dst = d->plane[c_idx] + y0 * stride + x0;
+        src = d->sao_src[c_idx] + y0 * stride + x0;
+        if (type == 1) {
+            int offset_table[32];
+            int shift = sps->bit_depth - 5;
+            int k;
+            for (k = 0; k < 32; k++)
+                offset_table[k] = 0;
+            for (k = 0; k < 4; k++)
+                offset_table[(k + sao->band_position[c_idx]) & 31] =
+                    sao->offset_val[c_idx][k + 1];
+            for (yy = 0; yy < height; yy++) {
+                for (xx = 0; xx < width; xx++) {
+                    int v = src[yy * stride + xx];
+                    int off = offset_table[(v >> shift) & 31];
+                    dst[yy * stride + xx] =
+                        (stbv_u16)stb_hevc_clip_pixel(v + off, sps->bit_depth);
+                }
+            }
+        } else if (type == 2) {
+            static const int pos[4][2][2] = {
+                { { -1, 0 }, { 1, 0 } },
+                { { 0, -1 }, { 0, 1 } },
+                { { -1, -1 }, { 1, 1 } },
+                { { 1, -1 }, { -1, 1 } }
+            };
+            static const int edge_idx[5] = { 1, 2, 0, 3, 4 };
+            int eo = sao->eo_class[c_idx];
+            int dx0 = pos[eo][0][0], dy0 = pos[eo][0][1];
+            int dx1 = pos[eo][1][0], dy1 = pos[eo][1][1];
+            int gx = x0, gy = y0;
+            int luma_h = 1 << hshift;
+            int luma_v = 1 << vshift;
+            for (yy = 0; yy < height; yy++) {
+                for (xx = 0; xx < width; xx++) {
+                    int px = gx + xx;
+                    int py = gy + yy;
+                    int nx0 = px + dx0, ny0 = py + dy0;
+                    int nx1 = px + dx1, ny1 = py + dy1;
+                    int rx0 = xx + dx0, ry0 = yy + dy0;
+                    int rx1 = xx + dx1, ry1 = yy + dy1;
+                    int v = src[yy * stride + xx];
+                    int outv = v;
+                    int lx, ly;
+                    if (pcmf) {
+                        lx = px << hshift;
+                        ly = py << vshift;
+                        (void)luma_h; (void)luma_v;
+                        if (stb_hevc_get_pcm(d, lx, ly)) {
+                            dst[yy * stride + xx] = (stbv_u16)v;
+                            continue;
+                        }
+                    }
+                    if (nx0 >= 0 && nx0 < pw && ny0 >= 0 && ny0 < ph &&
+                        nx1 >= 0 && nx1 < pw && ny1 >= 0 && ny1 < ph) {
+                        int v0 = src[ry0 * stride + rx0];
+                        int v1 = src[ry1 * stride + rx1];
+                        int diff0 = stb_hevc_sao_cmp(v, v0);
+                        int diff1 = stb_hevc_sao_cmp(v, v1);
+                        int off = sao->offset_val[c_idx][edge_idx[2 + diff0 + diff1]];
+                        outv = stb_hevc_clip_pixel(v + off, sps->bit_depth);
+                    }
+                    dst[yy * stride + xx] = (stbv_u16)outv;
+                }
+            }
+        }
+        if (type == 1 && pcmf) {
+            int luma_h = 1 << hshift;
+            int luma_v = 1 << vshift;
+            for (yy = 0; yy < height; yy++) {
+                for (xx = 0; xx < width; xx++) {
+                    int lx = (x0 + xx) << hshift;
+                    int ly = (y0 + yy) << vshift;
+                    (void)luma_h; (void)luma_v;
+                    if (stb_hevc_get_pcm(d, lx, ly))
+                        dst[yy * stride + xx] = src[yy * stride + xx];
+                }
+            }
+        }
+    }
+}
+
+static void stb_hevc_deblocking_boundary_strengths(struct stb_hevc_dec *d,
+                                                   int x0, int y0,
+                                                   int log2_trafo_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int boundary_upper, boundary_left;
+    int skip_upper, skip_left;
+    int size = 1 << log2_trafo_size;
+    int i;
+    int ctb_size = 1 << sps->log2_ctb_size;
+
+    boundary_upper = y0 > 0 && !(y0 & 7);
+    skip_upper = 0;
+    if (!d->sh.slice_loop_filter_across_slices_enabled_flag &&
+        (d->boundary_flags & STB_HEVC_BOUNDARY_UPPER_SLICE) &&
+        (y0 % ctb_size) == 0)
+        skip_upper = 1;
+    if (!pps->loop_filter_across_tiles_enabled_flag &&
+        (d->boundary_flags & STB_HEVC_BOUNDARY_UPPER_TILE) &&
+        (y0 % ctb_size) == 0)
+        skip_upper = 1;
+    if (boundary_upper && skip_upper)
+        boundary_upper = 0;
+    if (boundary_upper) {
+        for (i = 0; i < size; i += 4)
+            d->horizontal_bs[((x0 + i) >> 2) + (y0 >> 2) * d->bs_width] = 2;
+    }
+    boundary_left = x0 > 0 && !(x0 & 7);
+    skip_left = 0;
+    if (!d->sh.slice_loop_filter_across_slices_enabled_flag &&
+        (d->boundary_flags & STB_HEVC_BOUNDARY_LEFT_SLICE) &&
+        (x0 % ctb_size) == 0)
+        skip_left = 1;
+    if (!pps->loop_filter_across_tiles_enabled_flag &&
+        (d->boundary_flags & STB_HEVC_BOUNDARY_LEFT_TILE) &&
+        (x0 % ctb_size) == 0)
+        skip_left = 1;
+    if (boundary_left && skip_left)
+        boundary_left = 0;
+    if (boundary_left) {
+        for (i = 0; i < size; i += 4)
+            d->vertical_bs[(x0 >> 2) + ((y0 + i) >> 2) * d->bs_width] = 2;
+    }
+}
+
+#endif /* STB_HEVC_FILTER_H */
+
+/* ---- allocation helpers ---- */
+
+static void stb_hevc_clear_picture(struct stb_hevc_dec *d)
+{
+    int c;
+    for (c = 0; c < 3; c++) {
+        if (d->plane[c]) stb_avif_free_internal(d->plane[c]);
+        if (d->sao_src[c]) stb_avif_free_internal(d->sao_src[c]);
+        d->plane[c] = 0;
+        d->sao_src[c] = 0;
+    }
+    if (d->is_pcm) stb_avif_free_internal(d->is_pcm);
+    if (d->qp_y_tab) stb_avif_free_internal(d->qp_y_tab);
+    if (d->tab_ipm) stb_avif_free_internal(d->tab_ipm);
+    if (d->tab_ct_depth) stb_avif_free_internal(d->tab_ct_depth);
+    if (d->horizontal_bs) stb_avif_free_internal(d->horizontal_bs);
+    if (d->vertical_bs) stb_avif_free_internal(d->vertical_bs);
+    if (d->min_tb_addr_zs_base) stb_avif_free_internal(d->min_tb_addr_zs_base);
+    if (d->sao) stb_avif_free_internal(d->sao);
+    if (d->deblock_beta) stb_avif_free_internal(d->deblock_beta);
+    if (d->deblock_tc) stb_avif_free_internal(d->deblock_tc);
+    if (d->filter_slice_edges) stb_avif_free_internal(d->filter_slice_edges);
+    if (d->tab_slice_address) stb_avif_free_internal(d->tab_slice_address);
+    d->is_pcm = 0;
+    d->qp_y_tab = 0;
+    d->tab_ipm = 0;
+    d->tab_ct_depth = 0;
+    d->horizontal_bs = 0;
+    d->vertical_bs = 0;
+    d->min_tb_addr_zs_base = 0;
+    d->min_tb_addr_zs = 0;
+    d->sao = 0;
+    d->deblock_beta = 0;
+    d->deblock_tc = 0;
+    d->filter_slice_edges = 0;
+    d->tab_slice_address = 0;
+}
+
+static void stb_hevc_dec_free(struct stb_hevc_dec *d)
+{
+    int i;
+    stb_hevc_clear_picture(d);
+    for (i = 0; i < 16; i++) {
+        if (d->sps_list[i]) {
+            stb_avif_free_internal(d->sps_list[i]);
+            d->sps_list[i] = 0;
+        }
+    }
+    for (i = 0; i < 64; i++) {
+        if (d->pps_list[i]) {
+            stb_hevc_free_pps(d->pps_list[i]);
+            d->pps_list[i] = 0;
+        }
+    }
+    if (d->sh.entry_point_offset) {
+        stb_avif_free_internal(d->sh.entry_point_offset);
+        d->sh.entry_point_offset = 0;
+    }
+}
+
+static int stb_hevc_alloc_picture(struct stb_hevc_dec *d,
+                                  const struct stb_hevc_sps *sps,
+                                  const struct stb_hevc_pps *pps)
+{
+    int c;
+    int c_count;
+    int min_tb_stride, log2_diff_tb;
+    int x, y;
+
+    stb_hevc_clear_picture(d);
+    d->sps = sps;
+    d->pps = pps;
+    d->bit_depth = sps->bit_depth;
+    d->chroma_format_idc = sps->chroma_format_idc;
+    c_count = sps->chroma_format_idc ? 3 : 1;
+    for (c = 0; c < 3; c++) {
+        d->plane_w[c] = 0;
+        d->plane_h[c] = 0;
+        d->stride[c] = 0;
+    }
+    d->plane_w[0] = sps->width;
+    d->plane_h[0] = sps->height;
+    d->stride[0] = ((sps->width + 63) & ~63) + 64;
+    for (c = 1; c < 3; c++) {
+        if (c < c_count) {
+            d->plane_w[c] = sps->width >> sps->hshift[c];
+            d->plane_h[c] = sps->height >> sps->vshift[c];
+            d->stride[c] = ((d->plane_w[c] + 63) & ~63) + 64;
+        }
+    }
+    for (c = 0; c < c_count; c++) {
+        size_t bytes = (size_t)d->stride[c] * (size_t)(d->plane_h[c] + 16);
+        d->plane[c] = (stbv_u16 *)stb_avif_calloc(bytes, sizeof(stbv_u16));
+        d->sao_src[c] = (stbv_u16 *)stb_avif_calloc(bytes, sizeof(stbv_u16));
+        if (!d->plane[c] || !d->sao_src[c])
+            goto oom;
+    }
+    d->is_pcm = (stbv_u8 *)stb_avif_calloc(
+        (size_t)(sps->min_pu_width + 2) * (size_t)(sps->min_pu_height + 2), 1);
+    d->qp_y_tab = (signed char *)stb_avif_calloc(
+        (size_t)(sps->min_cb_width + 2) * (size_t)(sps->min_cb_height + 2), 1);
+    d->tab_ipm = (stbv_u8 *)stb_avif_calloc(
+        (size_t)sps->min_pu_width * (size_t)sps->min_pu_height, 1);
+    d->tab_ct_depth = (stbv_u8 *)stb_avif_calloc(
+        (size_t)sps->min_cb_width * (size_t)sps->min_cb_height, 1);
+    d->bs_width = (sps->width >> 2) + 1;
+    d->bs_height = (sps->height >> 2) + 1;
+    d->horizontal_bs = (stbv_u8 *)stb_avif_calloc(
+        (size_t)d->bs_width * (size_t)d->bs_height, 1);
+    d->vertical_bs = (stbv_u8 *)stb_avif_calloc(
+        (size_t)d->bs_width * (size_t)d->bs_height, 1);
+    log2_diff_tb = sps->log2_ctb_size - sps->log2_min_tb_size;
+    min_tb_stride = sps->tb_mask + 2;
+    d->min_tb_zs_stride = min_tb_stride;
+    d->min_tb_addr_zs_base = (int *)stb_avif_calloc(
+        (size_t)min_tb_stride * (size_t)min_tb_stride, sizeof(int));
+    d->sao = (struct stb_hevc_sao_params *)stb_avif_calloc(
+        (size_t)sps->ctb_size, sizeof(struct stb_hevc_sao_params));
+    d->deblock_beta = (int *)stb_avif_calloc((size_t)sps->ctb_size, sizeof(int));
+    d->deblock_tc = (int *)stb_avif_calloc((size_t)sps->ctb_size, sizeof(int));
+    d->filter_slice_edges = (stbv_u8 *)stb_avif_calloc((size_t)sps->ctb_size, 1);
+    d->tab_slice_address = (int *)stb_avif_calloc((size_t)sps->ctb_size, sizeof(int));
+    if (!d->is_pcm || !d->qp_y_tab || !d->tab_ipm || !d->tab_ct_depth ||
+        !d->horizontal_bs || !d->vertical_bs || !d->min_tb_addr_zs_base ||
+        !d->sao || !d->deblock_beta || !d->deblock_tc ||
+        !d->filter_slice_edges || !d->tab_slice_address)
+        goto oom;
+    for (x = 0; x < sps->ctb_size; x++)
+        d->tab_slice_address[x] = -1;
+    {
+        int *tab = d->min_tb_addr_zs_base;
+        for (y = 0; y < min_tb_stride; y++) {
+            tab[y * min_tb_stride] = -1;
+            tab[y] = -1;
+        }
+        d->min_tb_addr_zs = tab + min_tb_stride + 1;
+        if (!pps->mapping_ready)
+            goto oom;
+        for (y = 0; y <= sps->tb_mask; y++) {
+            for (x = 0; x <= sps->tb_mask; x++) {
+                int tb_x = x >> log2_diff_tb;
+                int tb_y = y >> log2_diff_tb;
+                int rs = sps->ctb_width * tb_y + tb_x;
+                int val = pps->ctb_addr_rs_to_ts[rs] << (log2_diff_tb * 2);
+                int k;
+                for (k = 0; k < log2_diff_tb; k++) {
+                    int m = 1 << k;
+                    val += (m & x ? m * m : 0) + (m & y ? 2 * m * m : 0);
+                }
+                d->min_tb_addr_zs[y * min_tb_stride + x] = val;
+            }
+        }
+    }
+    return 0;
+oom:
+    stb_hevc_clear_picture(d);
+    return -1;
+}
+
+/* ---- slice header ---- */
+
+static int stb_hevc_is_irap(int nal_type)
+{
+    return nal_type >= 16 && nal_type <= 23;
+}
+
+static int stb_hevc_is_idr(int nal_type)
+{
+    return nal_type == 19 || nal_type == 20;
+}
+
+static int stb_hevc_parse_slice_header(struct stb_hevc_dec *d,
+                                       struct stb_av1_getbits *gb,
+                                       int nal_type)
+{
+    const struct stb_hevc_pps *pps;
+    const struct stb_hevc_sps *sps;
+    struct stb_hevc_slice sh;
+    int slice_address_length;
+    int i;
+
+    memset(&sh, 0, sizeof(sh));
+    sh.first_slice_in_pic_flag = (int)stb_av1_get_bit(gb);
+    if (stb_hevc_is_irap(nal_type))
+        sh.no_output_of_prior_pics_flag = (int)stb_av1_get_bit(gb);
+    sh.pps_id = stb_hevc_gb_ue(gb);
+    if (gb->error || sh.pps_id < 0 || sh.pps_id >= 64)
+        return -1;
+    pps = d->pps_list[sh.pps_id];
+    if (!pps || !pps->mapping_ready)
+        return -1;
+    sps = d->sps_list[pps->sps_id];
+    if (!sps)
+        return -1;
+    d->pps = pps;
+    d->sps = sps;
+
+    sh.dependent_slice_segment_flag = 0;
+    if (!sh.first_slice_in_pic_flag) {
+        int n = sps->ctb_width * sps->ctb_height;
+        if (pps->dependent_slice_segments_enabled_flag)
+            sh.dependent_slice_segment_flag = (int)stb_av1_get_bit(gb);
+        if (sh.dependent_slice_segment_flag)
+            return -1;
+        slice_address_length = 0;
+        while ((1 << slice_address_length) < n)
+            slice_address_length++;
+        sh.slice_segment_addr = stb_hevc_gb_u(gb, slice_address_length);
+        if (sh.slice_segment_addr >= n)
+            return -1;
+        sh.slice_addr = sh.slice_segment_addr;
+    } else {
+        sh.slice_segment_addr = 0;
+        sh.slice_addr = 0;
+    }
+
+    if (!sh.dependent_slice_segment_flag) {
+        for (i = 0; i < pps->num_extra_slice_header_bits; i++)
+            stb_av1_get_bit(gb);
+        sh.slice_type = stb_hevc_gb_ue(gb);
+        if (gb->error || sh.slice_type != 2)
+            return -1; /* HEVC_SLICE_I only */
+        if (pps->output_flag_present_flag)
+            sh.pic_output_flag = (int)stb_av1_get_bit(gb);
+        else
+            sh.pic_output_flag = 1;
+        if (sps->separate_colour_plane_flag)
+            sh.colour_plane_id = (int)stb_av1_get_bits(gb, 2);
+        if (!stb_hevc_is_idr(nal_type) || d->nuh_layer_id > 0) {
+            /* Full POC / RPS parsing is only needed for non-IDR pictures. */
+            if (!stb_hevc_is_idr(nal_type)) {
+                return -1;
+            }
+        } else {
+            sh.poc = 0;
+            sh.pic_order_cnt_lsb = 0;
+        }
+        if (sps->sao_enabled) {
+            sh.slice_sao_flag[0] = (int)stb_av1_get_bit(gb);
+            if (sps->chroma_format_idc) {
+                int v = (int)stb_av1_get_bit(gb);
+                sh.slice_sao_flag[1] = v;
+                sh.slice_sao_flag[2] = v;
+            }
+        }
+        sh.slice_qp_delta = stb_hevc_gb_se(gb);
+        if (gb->error)
+            return -1;
+        if (pps->pic_slice_level_chroma_qp_offsets_present_flag) {
+            sh.slice_cb_qp_offset = stb_hevc_gb_se(gb);
+            sh.slice_cr_qp_offset = stb_hevc_gb_se(gb);
+            if (gb->error || sh.slice_cb_qp_offset < -12 ||
+                sh.slice_cb_qp_offset > 12 || sh.slice_cr_qp_offset < -12 ||
+                sh.slice_cr_qp_offset > 12)
+                return -1;
+        }
+        if (pps->pps_slice_act_qp_offsets_present_flag) {
+            (void)stb_hevc_gb_se(gb);
+            (void)stb_hevc_gb_se(gb);
+            (void)stb_hevc_gb_se(gb);
+            if (gb->error)
+                return -1;
+        }
+        if (pps->chroma_qp_offset_list_enabled_flag)
+            sh.cu_chroma_qp_offset_enabled_flag = (int)stb_av1_get_bit(gb);
+        if (pps->deblocking_filter_control_present_flag) {
+            int override_flag = 0;
+            if (pps->deblocking_filter_override_enabled_flag)
+                override_flag = (int)stb_av1_get_bit(gb);
+            if (override_flag) {
+                sh.disable_deblocking_filter_flag = (int)stb_av1_get_bit(gb);
+                if (!sh.disable_deblocking_filter_flag) {
+                    int beta_div2 = stb_hevc_gb_se(gb);
+                    int tc_div2 = stb_hevc_gb_se(gb);
+                    if (gb->error || beta_div2 < -6 || beta_div2 > 6 ||
+                        tc_div2 < -6 || tc_div2 > 6)
+                        return -1;
+                    sh.beta_offset = beta_div2 * 2;
+                    sh.tc_offset = tc_div2 * 2;
+                }
+            } else {
+                sh.disable_deblocking_filter_flag = pps->disable_dbf;
+                sh.beta_offset = pps->beta_offset;
+                sh.tc_offset = pps->tc_offset;
+            }
+        } else {
+            sh.disable_deblocking_filter_flag = 0;
+            sh.beta_offset = 0;
+            sh.tc_offset = 0;
+        }
+        if (pps->seq_loop_filter_across_slices_enabled_flag &&
+            (sh.slice_sao_flag[0] || sh.slice_sao_flag[1] ||
+             !sh.disable_deblocking_filter_flag))
+            sh.slice_loop_filter_across_slices_enabled_flag =
+                (int)stb_av1_get_bit(gb);
+        else
+            sh.slice_loop_filter_across_slices_enabled_flag =
+                pps->seq_loop_filter_across_slices_enabled_flag;
+    }
+
+    if (pps->tiles_enabled_flag || pps->entropy_coding_sync_enabled_flag) {
+        int n = stb_hevc_gb_ue(gb);
+        sh.num_entry_point_offsets = n;
+        if (gb->error || n < 0)
+            return -1;
+        if (n > 0) {
+            int offset_len = stb_hevc_gb_ue(gb) + 1;
+            if (gb->error || offset_len < 1 || offset_len > 32)
+                return -1;
+            sh.entry_point_offset =
+                (unsigned *)stb_avif_malloc((size_t)n * sizeof(unsigned));
+            if (!sh.entry_point_offset)
+                return -1;
+            for (i = 0; i < n; i++) {
+                stbv_u32 v;
+                if (offset_len == 32) {
+                    v = stb_av1_get_bits(gb, 32);
+                } else {
+                    v = (stbv_u32)stb_av1_get_bits(gb, offset_len);
+                }
+                sh.entry_point_offset[i] = v + 1;
+            }
+        }
+    }
+    if (pps->slice_header_extension_present_flag) {
+        int len = stb_hevc_gb_ue(gb);
+        if (gb->error || len < 0)
+            return -1;
+        for (i = 0; i < len; i++)
+            stb_av1_get_bits(gb, 8);
+    }
+    {
+        int align_bit = (int)stb_av1_get_bit(gb);
+        if (!align_bit)
+            return -1;
+    }
+    sh.data_offset = (int)stb_hevc_gb_align_byte(gb);
+    if (gb->error)
+        return -1;
+    sh.slice_qp = 26 + pps->pic_init_qp_minus26 + sh.slice_qp_delta;
+    if (sh.slice_qp > 51 || sh.slice_qp < -sps->qp_bd_offset)
+        return -1;
+    if (d->sh.entry_point_offset)
+        stb_avif_free_internal(d->sh.entry_point_offset);
+    d->sh = sh;
+    d->slice_initialized = 1;
+    return 0;
+}
+
+/* ---- picture decoding ---- */
+
+static void stb_hevc_set_ct_depth(struct stb_hevc_dec *d,
+                                  int x0, int y0, int log2_cb_size,
+                                  int ct_depth)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int length = (1 << log2_cb_size) >> sps->log2_min_cb_size;
+    int x_cb = x0 >> sps->log2_min_cb_size;
+    int y_cb = y0 >> sps->log2_min_cb_size;
+    int y;
+    for (y = 0; y < length; y++)
+        memset(&d->tab_ct_depth[(y_cb + y) * sps->min_cb_width + x_cb],
+               ct_depth, (size_t)length);
+}
+
+static void stb_hevc_set_deblocking_bypass(struct stb_hevc_dec *d,
+                                           int x0, int y0, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int cb_size = 1 << log2_cb_size;
+    int x_end = x0 + cb_size < sps->width ? x0 + cb_size : sps->width;
+    int y_end = y0 + cb_size < sps->height ? y0 + cb_size : sps->height;
+    int i, j;
+    for (j = y0 >> sps->log2_min_pu_size;
+         j < (y_end >> sps->log2_min_pu_size); j++)
+        for (i = x0 >> sps->log2_min_pu_size;
+             i < (x_end >> sps->log2_min_pu_size); i++)
+            d->is_pcm[i + j * sps->min_pu_width] = 2;
+}
+
+static int stb_hevc_get_qpy_pred(struct stb_hevc_dec *d,
+                                 int xBase, int yBase, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int ctb_size_mask = (1 << sps->log2_ctb_size) - 1;
+    int min_cu_qp_delta_size_mask =
+        (1 << (sps->log2_ctb_size - pps->diff_cu_qp_delta_depth)) - 1;
+    int xQgBase = xBase - (xBase & min_cu_qp_delta_size_mask);
+    int yQgBase = yBase - (yBase & min_cu_qp_delta_size_mask);
+    int x_cb = xQgBase >> sps->log2_min_cb_size;
+    int y_cb = yQgBase >> sps->log2_min_cb_size;
+    int availableA = (xBase & ctb_size_mask) && (xQgBase & ctb_size_mask);
+    int availableB = (yBase & ctb_size_mask) && (yQgBase & ctb_size_mask);
+    int qPy_pred, qPy_a, qPy_b;
+    (void)log2_cb_size;
+    if (d->first_qp_group || (!xQgBase && !yQgBase)) {
+        d->first_qp_group = !d->tu_is_cu_qp_delta_coded;
+        qPy_pred = d->sh.slice_qp;
+    } else {
+        qPy_pred = d->qPy_pred;
+    }
+    if (!availableA)
+        qPy_a = qPy_pred;
+    else
+        qPy_a = d->qp_y_tab[(x_cb - 1) + y_cb * sps->min_cb_width];
+    if (!availableB)
+        qPy_b = qPy_pred;
+    else
+        qPy_b = d->qp_y_tab[x_cb + (y_cb - 1) * sps->min_cb_width];
+    return (qPy_a + qPy_b + 1) >> 1;
+}
+
+static void stb_hevc_set_qpy(struct stb_hevc_dec *d,
+                             int xBase, int yBase, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int qp_y = stb_hevc_get_qpy_pred(d, xBase, yBase, log2_cb_size);
+    if (d->tu_cu_qp_delta != 0) {
+        int off = sps->qp_bd_offset;
+        int modulo = 52 + off;
+        int v = qp_y + d->tu_cu_qp_delta + 52 + 2 * off;
+        v = v % modulo;
+        if (v < 0)
+            v += modulo;
+        d->qp_y = (signed char)(v - off);
+    } else {
+        d->qp_y = (signed char)qp_y;
+    }
+}
+
+static void stb_hevc_intra_prediction_unit_default_value(struct stb_hevc_dec *d,
+                                                         int x0, int y0,
+                                                         int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int pb_size = 1 << log2_cb_size;
+    int size_in_pus = pb_size >> sps->log2_min_pu_size;
+    int min_pu_width = sps->min_pu_width;
+    int x_pu = x0 >> sps->log2_min_pu_size;
+    int y_pu = y0 >> sps->log2_min_pu_size;
+    int j, k;
+    if (size_in_pus == 0)
+        size_in_pus = 1;
+    for (j = 0; j < size_in_pus; j++) {
+        for (k = 0; k < size_in_pus; k++) {
+            int px = x_pu + k, py = y_pu + j;
+            if (px < sps->min_pu_width && py < sps->min_pu_height)
+                d->tab_ipm[py * min_pu_width + px] = STB_HEVC_PRED_DC;
+        }
+    }
+}
+
+static void stb_hevc_intra_prediction_unit(struct stb_hevc_dec *d,
+                                           int x0, int y0, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    static const int intra_chroma_table[4] = { 0, 26, 10, 1 };
+    static const stbv_u8 tab_mode_idx[35] = {
+        0, 1, 2, 2, 2, 2, 3, 5, 7, 8, 10, 12, 13, 15, 17, 18, 19, 20,
+        21, 22, 23, 23, 24, 24, 25, 25, 26, 27, 27, 28, 28, 29, 29, 30, 31
+    };
+    int prev_flag[4];
+    int split = (d->cu_part_mode == STB_HEVC_PART_NxN) ? 1 : 0;
+    int pb_size = (1 << log2_cb_size) >> split;
+    int side = split + 1;
+    int i, j;
+
+    for (i = 0; i < side; i++) {
+        for (j = 0; j < side; j++)
+            prev_flag[2 * i + j] = stb_hevc_prev_intra_luma_pred_flag(d);
+    }
+    for (i = 0; i < side; i++) {
+        for (j = 0; j < side; j++) {
+            int mpm = 0, rem = 0;
+            if (prev_flag[2 * i + j])
+                mpm = stb_hevc_mpm_idx_decode(d);
+            else
+                rem = stb_hevc_rem_intra_luma_pred_mode(d);
+            d->pu_intra_pred_mode[2 * i + j] =
+                stb_hevc_luma_intra_pred_mode(d,
+                    x0 + pb_size * j, y0 + pb_size * i, pb_size,
+                    prev_flag[2 * i + j], mpm, rem);
+        }
+    }
+    if (sps->chroma_format_idc == 3) {
+        for (i = 0; i < side; i++) {
+            for (j = 0; j < side; j++) {
+                int chroma_mode = stb_hevc_intra_chroma_pred_mode_decode(d);
+                int luma_mode = d->pu_intra_pred_mode[2 * i + j];
+                d->pu_chroma_mode_c[2 * i + j] = chroma_mode;
+                if (chroma_mode != 4) {
+                    if (luma_mode == intra_chroma_table[chroma_mode])
+                        d->pu_intra_pred_mode_c[2 * i + j] = 34;
+                    else
+                        d->pu_intra_pred_mode_c[2 * i + j] =
+                            intra_chroma_table[chroma_mode];
+                } else {
+                    d->pu_intra_pred_mode_c[2 * i + j] = luma_mode;
+                }
+            }
+        }
+    } else if (sps->chroma_format_idc == 2) {
+        int chroma_mode = stb_hevc_intra_chroma_pred_mode_decode(d);
+        int mode_idx;
+        d->pu_chroma_mode_c[0] = chroma_mode;
+        if (chroma_mode != 4) {
+            if (d->pu_intra_pred_mode[0] == intra_chroma_table[chroma_mode])
+                mode_idx = 34;
+            else
+                mode_idx = intra_chroma_table[chroma_mode];
+        } else {
+            mode_idx = d->pu_intra_pred_mode[0];
+        }
+        d->pu_intra_pred_mode_c[0] = tab_mode_idx[mode_idx];
+    } else if (sps->chroma_format_idc != 0) {
+        int chroma_mode = stb_hevc_intra_chroma_pred_mode_decode(d);
+        d->pu_chroma_mode_c[0] = chroma_mode;
+        if (chroma_mode != 4) {
+            if (d->pu_intra_pred_mode[0] == intra_chroma_table[chroma_mode])
+                d->pu_intra_pred_mode_c[0] = 34;
+            else
+                d->pu_intra_pred_mode_c[0] = intra_chroma_table[chroma_mode];
+        } else {
+            d->pu_intra_pred_mode_c[0] = d->pu_intra_pred_mode[0];
+        }
+    }
+}
+
+static int stb_hevc_hls_transform_unit(struct stb_hevc_dec *d,
+                                       int x0, int y0,
+                                       int xBase, int yBase,
+                                       int cb_xBase, int cb_yBase,
+                                       int log2_cb_size, int log2_trafo_size,
+                                       int blk_idx, int cbf_luma,
+                                       int *cbf_cb, int *cbf_cr)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int log2_trafo_size_c = log2_trafo_size - sps->hshift[1];
+    int i;
+    (void)cb_xBase; (void)cb_yBase; (void)log2_cb_size;
+    if (d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+        int trafo_size = 1 << log2_trafo_size;
+        stb_hevc_set_neighbour_available(d, x0, y0, trafo_size, trafo_size);
+        stb_hevc_intra_pred(d, x0, y0, log2_trafo_size, 0);
+    }
+    if (cbf_luma || cbf_cb[0] || cbf_cr[0] ||
+        (sps->chroma_format_idc == 2 && (cbf_cb[1] || cbf_cr[1]))) {
+        int scan_idx = STB_HEVC_SCAN_DIAG;
+        int scan_idx_c = STB_HEVC_SCAN_DIAG;
+        int cbf_chroma = cbf_cb[0] || cbf_cr[0] ||
+                         (sps->chroma_format_idc == 2 &&
+                          (cbf_cb[1] || cbf_cr[1]));
+        if (pps->cu_qp_delta_enabled_flag && !d->tu_is_cu_qp_delta_coded) {
+            d->tu_cu_qp_delta = stb_hevc_cu_qp_delta_abs(d);
+            if (d->tu_cu_qp_delta != 0)
+                if (stb_hevc_cu_qp_delta_sign_flag(d) == 1)
+                    d->tu_cu_qp_delta = -d->tu_cu_qp_delta;
+            d->tu_is_cu_qp_delta_coded = 1;
+            if (d->tu_cu_qp_delta < -(26 + sps->qp_bd_offset / 2) ||
+                d->tu_cu_qp_delta >  (25 + sps->qp_bd_offset / 2))
+                return -1;
+            stb_hevc_set_qpy(d, cb_xBase, cb_yBase, log2_cb_size);
+        }
+        if (d->sh.cu_chroma_qp_offset_enabled_flag && cbf_chroma &&
+            !d->cu_transquant_bypass_flag &&
+            !d->tu_is_cu_chroma_qp_offset_coded) {
+            int flag = stb_hevc_cu_chroma_qp_offset_flag(d);
+            if (flag) {
+                int idx = 0;
+                if (pps->chroma_qp_offset_list_len_minus1 > 0)
+                    idx = stb_hevc_cu_chroma_qp_offset_idx(d,
+                        pps->chroma_qp_offset_list_len_minus1);
+                d->cu_qp_offset_cb = (signed char)pps->cb_qp_offset_list[idx];
+                d->cu_qp_offset_cr = (signed char)pps->cr_qp_offset_list[idx];
+            } else {
+                d->cu_qp_offset_cb = 0;
+                d->cu_qp_offset_cr = 0;
+            }
+            d->tu_is_cu_chroma_qp_offset_coded = 1;
+        }
+        if (d->cu_pred_mode == STB_HEVC_MODE_INTRA && log2_trafo_size < 4) {
+            if (d->tu_intra_pred_mode >= 6 && d->tu_intra_pred_mode <= 14)
+                scan_idx = STB_HEVC_SCAN_VERT;
+            else if (d->tu_intra_pred_mode >= 22 && d->tu_intra_pred_mode <= 30)
+                scan_idx = STB_HEVC_SCAN_HORIZ;
+            if (d->tu_intra_pred_mode_c >= 6 && d->tu_intra_pred_mode_c <= 14)
+                scan_idx_c = STB_HEVC_SCAN_VERT;
+            else if (d->tu_intra_pred_mode_c >= 22 &&
+                     d->tu_intra_pred_mode_c <= 30)
+                scan_idx_c = STB_HEVC_SCAN_HORIZ;
+        }
+        d->tu_cross_pf = 0;
+        if (cbf_luma)
+            stb_hevc_residual_coding(d, x0, y0, log2_trafo_size, scan_idx, 0);
+        if (sps->chroma_format_idc &&
+            (log2_trafo_size > 2 || sps->chroma_format_idc == 3)) {
+            int trafo_size_h = 1 << (log2_trafo_size_c + sps->hshift[1]);
+            int trafo_size_v = 1 << (log2_trafo_size_c + sps->vshift[1]);
+            for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
+                if (d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+                    stb_hevc_set_neighbour_available(d, x0,
+                        y0 + (i << log2_trafo_size_c),
+                        trafo_size_h, trafo_size_v);
+                    stb_hevc_intra_pred(d, x0, y0 + (i << log2_trafo_size_c),
+                                        log2_trafo_size_c, 1);
+                }
+                if (cbf_cb[i])
+                    stb_hevc_residual_coding(d, x0,
+                        y0 + (i << log2_trafo_size_c),
+                        log2_trafo_size_c, scan_idx_c, 1);
+            }
+            for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
+                if (d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+                    stb_hevc_set_neighbour_available(d, x0,
+                        y0 + (i << log2_trafo_size_c),
+                        trafo_size_h, trafo_size_v);
+                    stb_hevc_intra_pred(d, x0, y0 + (i << log2_trafo_size_c),
+                                        log2_trafo_size_c, 2);
+                }
+                if (cbf_cr[i])
+                    stb_hevc_residual_coding(d, x0,
+                        y0 + (i << log2_trafo_size_c),
+                        log2_trafo_size_c, scan_idx_c, 2);
+            }
+        } else if (sps->chroma_format_idc && blk_idx == 3) {
+            int trafo_size_h = 1 << (log2_trafo_size + 1);
+            int trafo_size_v = 1 << (log2_trafo_size + sps->vshift[1]);
+            for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
+                if (d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+                    stb_hevc_set_neighbour_available(d, xBase,
+                        yBase + (i << log2_trafo_size),
+                        trafo_size_h, trafo_size_v);
+                    stb_hevc_intra_pred(d, xBase,
+                        yBase + (i << log2_trafo_size), log2_trafo_size, 1);
+                }
+                if (cbf_cb[i])
+                    stb_hevc_residual_coding(d, xBase,
+                        yBase + (i << log2_trafo_size),
+                        log2_trafo_size, scan_idx_c, 1);
+            }
+            for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
+                if (d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+                    stb_hevc_set_neighbour_available(d, xBase,
+                        yBase + (i << log2_trafo_size),
+                        trafo_size_h, trafo_size_v);
+                    stb_hevc_intra_pred(d, xBase,
+                        yBase + (i << log2_trafo_size), log2_trafo_size, 2);
+                }
+                if (cbf_cr[i])
+                    stb_hevc_residual_coding(d, xBase,
+                        yBase + (i << log2_trafo_size),
+                        log2_trafo_size, scan_idx_c, 2);
+            }
+        }
+    } else if (sps->chroma_format_idc &&
+               d->cu_pred_mode == STB_HEVC_MODE_INTRA) {
+        /* chroma prediction when there is no residual */
+        if (log2_trafo_size > 2 || sps->chroma_format_idc == 3) {
+            int trafo_size_h = 1 << (log2_trafo_size_c + sps->hshift[1]);
+            int trafo_size_v = 1 << (log2_trafo_size_c + sps->vshift[1]);
+            stb_hevc_set_neighbour_available(d, x0, y0,
+                                             trafo_size_h, trafo_size_v);
+            stb_hevc_intra_pred(d, x0, y0, log2_trafo_size_c, 1);
+            stb_hevc_intra_pred(d, x0, y0, log2_trafo_size_c, 2);
+            if (sps->chroma_format_idc == 2) {
+                stb_hevc_set_neighbour_available(d, x0,
+                    y0 + (1 << log2_trafo_size_c),
+                    trafo_size_h, trafo_size_v);
+                stb_hevc_intra_pred(d, x0, y0 + (1 << log2_trafo_size_c),
+                                    log2_trafo_size_c, 1);
+                stb_hevc_intra_pred(d, x0, y0 + (1 << log2_trafo_size_c),
+                                    log2_trafo_size_c, 2);
+            }
+        } else if (blk_idx == 3) {
+            int trafo_size_h = 1 << (log2_trafo_size + 1);
+            int trafo_size_v = 1 << (log2_trafo_size + sps->vshift[1]);
+            stb_hevc_set_neighbour_available(d, xBase, yBase,
+                                             trafo_size_h, trafo_size_v);
+            stb_hevc_intra_pred(d, xBase, yBase, log2_trafo_size, 1);
+            stb_hevc_intra_pred(d, xBase, yBase, log2_trafo_size, 2);
+            if (sps->chroma_format_idc == 2) {
+                stb_hevc_set_neighbour_available(d, xBase,
+                    yBase + (1 << log2_trafo_size),
+                    trafo_size_h, trafo_size_v);
+                stb_hevc_intra_pred(d, xBase, yBase + (1 << log2_trafo_size),
+                                    log2_trafo_size, 1);
+                stb_hevc_intra_pred(d, xBase, yBase + (1 << log2_trafo_size),
+                                    log2_trafo_size, 2);
+            }
+        }
+
+    }
+    return 0;
+}
+
+static int stb_hevc_hls_transform_tree(struct stb_hevc_dec *d,
+                                       int x0, int y0,
+                                       int xBase, int yBase,
+                                       int cb_xBase, int cb_yBase,
+                                       int log2_cb_size, int log2_trafo_size,
+                                       int trafo_depth, int blk_idx,
+                                       const int *base_cbf_cb,
+                                       const int *base_cbf_cr)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int cbf_cb[2], cbf_cr[2];
+    int split_transform_flag;
+    const struct stb_hevc_pps *pps = d->pps;
+
+    cbf_cb[0] = base_cbf_cb[0];
+    cbf_cb[1] = base_cbf_cb[1];
+    cbf_cr[0] = base_cbf_cr[0];
+    cbf_cr[1] = base_cbf_cr[1];
+
+    if (d->cu_intra_split_flag) {
+        if (trafo_depth == 1) {
+            d->tu_intra_pred_mode = d->pu_intra_pred_mode[blk_idx];
+            if (sps->chroma_format_idc == 3) {
+                d->tu_intra_pred_mode_c = d->pu_intra_pred_mode_c[blk_idx];
+                d->tu_chroma_mode_c = d->pu_chroma_mode_c[blk_idx];
+            } else {
+                d->tu_intra_pred_mode_c = d->pu_intra_pred_mode_c[0];
+                d->tu_chroma_mode_c = d->pu_chroma_mode_c[0];
+            }
+        }
+    } else {
+        d->tu_intra_pred_mode = d->pu_intra_pred_mode[0];
+        d->tu_intra_pred_mode_c = d->pu_intra_pred_mode_c[0];
+        d->tu_chroma_mode_c = d->pu_chroma_mode_c[0];
+    }
+
+    if (log2_trafo_size <= sps->log2_max_trafo_size &&
+        log2_trafo_size > sps->log2_min_tb_size &&
+        trafo_depth < d->cu_max_trafo_depth &&
+        !(d->cu_intra_split_flag && trafo_depth == 0)) {
+        split_transform_flag = stb_hevc_split_transform_flag_decode(d, log2_trafo_size);
+    } else {
+        split_transform_flag = (log2_trafo_size > sps->log2_max_trafo_size) ||
+                               (d->cu_intra_split_flag && trafo_depth == 0);
+    }
+
+    if (sps->chroma_format_idc &&
+        (log2_trafo_size > 2 || sps->chroma_format_idc == 3)) {
+        if (trafo_depth == 0 || cbf_cb[0]) {
+            cbf_cb[0] = stb_hevc_cbf_cb_cr_decode(d, trafo_depth);
+            if (sps->chroma_format_idc == 2 &&
+                (!split_transform_flag || log2_trafo_size == 3))
+                cbf_cb[1] = stb_hevc_cbf_cb_cr_decode(d, trafo_depth);
+        }
+        if (trafo_depth == 0 || cbf_cr[0]) {
+            cbf_cr[0] = stb_hevc_cbf_cb_cr_decode(d, trafo_depth);
+            if (sps->chroma_format_idc == 2 &&
+                (!split_transform_flag || log2_trafo_size == 3))
+                cbf_cr[1] = stb_hevc_cbf_cb_cr_decode(d, trafo_depth);
+        }
+    }
+
+    if (split_transform_flag) {
+        int trafo_size_split = 1 << (log2_trafo_size - 1);
+        int x1 = x0 + trafo_size_split;
+        int y1 = y0 + trafo_size_split;
+        if (stb_hevc_hls_transform_tree(d, x0, y0, x0, y0, cb_xBase, cb_yBase,
+                                        log2_cb_size, log2_trafo_size - 1,
+                                        trafo_depth + 1, 0, cbf_cb, cbf_cr) < 0)
+            return -1;
+        if (stb_hevc_hls_transform_tree(d, x1, y0, x0, y0, cb_xBase, cb_yBase,
+                                        log2_cb_size, log2_trafo_size - 1,
+                                        trafo_depth + 1, 1, cbf_cb, cbf_cr) < 0)
+            return -1;
+        if (stb_hevc_hls_transform_tree(d, x0, y1, x0, y0, cb_xBase, cb_yBase,
+                                        log2_cb_size, log2_trafo_size - 1,
+                                        trafo_depth + 1, 2, cbf_cb, cbf_cr) < 0)
+            return -1;
+        if (stb_hevc_hls_transform_tree(d, x1, y1, x0, y0, cb_xBase, cb_yBase,
+                                        log2_cb_size, log2_trafo_size - 1,
+                                        trafo_depth + 1, 3, cbf_cb, cbf_cr) < 0)
+            return -1;
+    } else {
+        int cbf_luma = 1;
+        if (d->cu_pred_mode == STB_HEVC_MODE_INTRA || trafo_depth != 0 ||
+            cbf_cb[0] || cbf_cr[0] ||
+            (sps->chroma_format_idc == 2 && (cbf_cb[1] || cbf_cr[1])))
+            cbf_luma = stb_hevc_cbf_luma_decode(d, trafo_depth);
+        if (stb_hevc_hls_transform_unit(d, x0, y0, xBase, yBase,
+                                        cb_xBase, cb_yBase, log2_cb_size,
+                                        log2_trafo_size, blk_idx, cbf_luma,
+                                        cbf_cb, cbf_cr) < 0)
+            return -1;
+        if (!d->sh.disable_deblocking_filter_flag) {
+            stb_hevc_deblocking_boundary_strengths(d, x0, y0, log2_trafo_size);
+            if (pps->transquant_bypass_enable_flag &&
+                d->cu_transquant_bypass_flag)
+                stb_hevc_set_deblocking_bypass(d, x0, y0, log2_trafo_size);
+        }
+    }
+    return 0;
+}
+
+static int stb_hevc_cabac_skip_bytes(struct stb_hevc_dec *d, int n,
+                                     const stbv_u8 **out_ptr)
+{
+    const stbv_u8 *ptr = d->cabac.bytestream;
+    if (d->cabac.low & 1)
+        ptr--;
+    if (d->cabac.low & 0x1FF)
+        ptr--;
+    if (ptr < d->cabac.bytestream_start || ptr > d->cabac.bytestream_end)
+        return -1;
+    if ((size_t)(d->cabac.bytestream_end - ptr) < (size_t)n)
+        return -1;
+    *out_ptr = ptr;
+    /* Re-init the CABAC engine after the raw PCM bytes.  The input buffer
+       has zero padding, so this is safe even when few bytes remain. */
+    stb_hevc_cabac_init(&d->cabac, ptr + n,
+                        (size_t)(d->cabac.bytestream_end - (ptr + n)));
+    return 0;
+}
+
+static int stb_hevc_hls_pcm_sample(struct stb_hevc_dec *d,
+                                   int x0, int y0, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int cb_size = 1 << log2_cb_size;
+    int length, nbytes;
+    const stbv_u8 *pcm_ptr = 0;
+    struct stb_av1_getbits gb;
+    int plane;
+
+    length = cb_size * cb_size * sps->pcm_bit_depth;
+    if (sps->chroma_format_idc) {
+        int cw = cb_size >> sps->hshift[1];
+        int ch = cb_size >> sps->vshift[1];
+        length += (cw * ch + cw * ch) * sps->pcm_bit_depth_chroma;
+    }
+    nbytes = (length + 7) >> 3;
+    if (stb_hevc_cabac_skip_bytes(d, nbytes, &pcm_ptr) < 0)
+        return -1;
+    stb_av1_getbits_init(&gb, pcm_ptr, (size_t)nbytes);
+    for (plane = 0; plane < (sps->chroma_format_idc ? 3 : 1); plane++) {
+        int w, h, bd;
+        int xs = (plane == 0) ? x0 : (x0 >> sps->hshift[plane]);
+        int ys = (plane == 0) ? y0 : (y0 >> sps->vshift[plane]);
+        int stride = d->stride[plane];
+        stbv_u16 *dst = d->plane[plane] + ys * stride + xs;
+        int yy, xx;
+        if (plane == 0) {
+            w = cb_size; h = cb_size; bd = sps->pcm_bit_depth;
+        } else {
+            w = cb_size >> sps->hshift[plane];
+            h = cb_size >> sps->vshift[plane];
+            bd = sps->pcm_bit_depth_chroma;
+        }
+        for (yy = 0; yy < h; yy++) {
+            for (xx = 0; xx < w; xx++) {
+                unsigned v = stb_av1_get_bits(&gb, bd);
+                dst[yy * stride + xx] =
+                    (stbv_u16)(v << (sps->bit_depth - bd));
+            }
+        }
+    }
+    return 0;
+}
+
+static int stb_hevc_hls_coding_unit(struct stb_hevc_dec *d,
+                                    int x0, int y0, int log2_cb_size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int cb_size = 1 << log2_cb_size;
+    int log2_min_cb_size = sps->log2_min_cb_size;
+    int length = cb_size >> log2_min_cb_size;
+    int min_cb_width = sps->min_cb_width;
+    int x_cb = x0 >> log2_min_cb_size;
+    int y_cb = y0 >> log2_min_cb_size;
+    int qp_block_mask = (1 << (sps->log2_ctb_size - pps->diff_cu_qp_delta_depth)) - 1;
+    int x, y, i;
+    int pcm_flag = 0;
+
+    d->cu_x = x0;
+    d->cu_y = y0;
+    d->cu_pred_mode = STB_HEVC_MODE_INTRA;
+    d->cu_part_mode = STB_HEVC_PART_2Nx2N;
+    d->cu_intra_split_flag = 0;
+    for (i = 0; i < 4; i++)
+        d->pu_intra_pred_mode[i] = STB_HEVC_PRED_DC;
+
+    if (pps->transquant_bypass_enable_flag) {
+        d->cu_transquant_bypass_flag = stb_hevc_cu_transquant_bypass_flag(d);
+        if (d->cu_transquant_bypass_flag)
+            stb_hevc_set_deblocking_bypass(d, x0, y0, log2_cb_size);
+    } else {
+        d->cu_transquant_bypass_flag = 0;
+    }
+
+    if (d->cu_pred_mode != STB_HEVC_MODE_INTRA ||
+        log2_cb_size == sps->log2_min_cb_size) {
+        d->cu_part_mode = stb_hevc_part_mode_decode(d, log2_cb_size);
+        d->cu_intra_split_flag = (d->cu_part_mode == STB_HEVC_PART_NxN);
+    }
+
+    if (d->cu_part_mode == STB_HEVC_PART_2Nx2N && sps->pcm_enabled &&
+        log2_cb_size >= sps->pcm_log2_min &&
+        log2_cb_size <= sps->pcm_log2_max)
+        pcm_flag = stb_hevc_pcm_flag(d);
+
+    if (pcm_flag) {
+        stb_hevc_intra_prediction_unit_default_value(d, x0, y0, log2_cb_size);
+        if (stb_hevc_hls_pcm_sample(d, x0, y0, log2_cb_size) < 0)
+            return -1;
+        if (sps->pcm_loop_filter_disabled)
+            stb_hevc_set_deblocking_bypass(d, x0, y0, log2_cb_size);
+    } else {
+        stb_hevc_intra_prediction_unit(d, x0, y0, log2_cb_size);
+    }
+
+    if (!pcm_flag) {
+        const int cbf[2] = { 0, 0 };
+        d->cu_max_trafo_depth = sps->max_transform_hierarchy_depth_intra +
+                                d->cu_intra_split_flag;
+        if (stb_hevc_hls_transform_tree(d, x0, y0, x0, y0, x0, y0,
+                                        log2_cb_size, log2_cb_size, 0, 0,
+                                        cbf, cbf) < 0)
+            return -1;
+    }
+
+    if (pps->cu_qp_delta_enabled_flag && d->tu_is_cu_qp_delta_coded == 0)
+        stb_hevc_set_qpy(d, x0, y0, log2_cb_size);
+
+    x = y_cb * min_cb_width + x_cb;
+    for (y = 0; y < length; y++) {
+        memset(&d->qp_y_tab[x], d->qp_y, (size_t)length);
+        x += min_cb_width;
+    }
+    if (((x0 + cb_size) & qp_block_mask) == 0 &&
+        ((y0 + cb_size) & qp_block_mask) == 0)
+        d->qPy_pred = d->qp_y;
+    stb_hevc_set_ct_depth(d, x0, y0, log2_cb_size, d->ct_depth);
+    return 0;
+}
+
+static int stb_hevc_hls_coding_quadtree(struct stb_hevc_dec *d,
+                                        int x0, int y0,
+                                        int log2_cb_size, int cb_depth)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int cb_size = 1 << log2_cb_size;
+    int split_cu;
+    int ret;
+    d->ct_depth = cb_depth;
+
+    if (x0 + cb_size <= sps->width && y0 + cb_size <= sps->height &&
+        log2_cb_size > sps->log2_min_cb_size)
+        split_cu = stb_hevc_split_coding_unit_flag(d, x0, y0, cb_depth);
+    else
+        split_cu = (log2_cb_size > sps->log2_min_cb_size);
+
+    if (pps->cu_qp_delta_enabled_flag &&
+        log2_cb_size >= sps->log2_ctb_size - pps->diff_cu_qp_delta_depth) {
+        d->tu_is_cu_qp_delta_coded = 0;
+        d->tu_cu_qp_delta = 0;
+    }
+    if (d->sh.cu_chroma_qp_offset_enabled_flag &&
+        log2_cb_size >= sps->log2_ctb_size - pps->diff_cu_chroma_qp_offset_depth)
+        d->tu_is_cu_chroma_qp_offset_coded = 0;
+
+    if (split_cu) {
+        int qp_block_mask = (1 << (sps->log2_ctb_size - pps->diff_cu_qp_delta_depth)) - 1;
+        int cb_size_split = cb_size >> 1;
+        int x1 = x0 + cb_size_split;
+        int y1 = y0 + cb_size_split;
+        int more_data = 0;
+        more_data = stb_hevc_hls_coding_quadtree(d, x0, y0,
+                                                 log2_cb_size - 1, cb_depth + 1);
+        if (more_data < 0) return more_data;
+        if (more_data && x1 < sps->width) {
+            more_data = stb_hevc_hls_coding_quadtree(d, x1, y0,
+                                                     log2_cb_size - 1, cb_depth + 1);
+            if (more_data < 0) return more_data;
+        }
+        if (more_data && y1 < sps->height) {
+            more_data = stb_hevc_hls_coding_quadtree(d, x0, y1,
+                                                     log2_cb_size - 1, cb_depth + 1);
+            if (more_data < 0) return more_data;
+        }
+        if (more_data && x1 < sps->width && y1 < sps->height) {
+            more_data = stb_hevc_hls_coding_quadtree(d, x1, y1,
+                                                     log2_cb_size - 1, cb_depth + 1);
+            if (more_data < 0) return more_data;
+        }
+        if (((x0 + cb_size) & qp_block_mask) == 0 &&
+            ((y0 + cb_size) & qp_block_mask) == 0)
+            d->qPy_pred = d->qp_y;
+        if (more_data)
+            return ((x1 + cb_size_split) < sps->width ||
+                    (y1 + cb_size_split) < sps->height);
+        return 0;
+    } else {
+        ret = stb_hevc_hls_coding_unit(d, x0, y0, log2_cb_size);
+        if (ret < 0)
+            return ret;
+        if ((!((x0 + cb_size) % (1 << sps->log2_ctb_size)) ||
+             (x0 + cb_size >= sps->width)) &&
+            (!((y0 + cb_size) % (1 << sps->log2_ctb_size)) ||
+             (y0 + cb_size >= sps->height))) {
+            int end_of_slice_flag = stb_hevc_end_of_slice_flag(d);
+            return !end_of_slice_flag;
+        }
+        return 1;
+    }
+}
+
+static void stb_hevc_decode_neighbour(struct stb_hevc_dec *d,
+                                      int x_ctb, int y_ctb,
+                                      int ctb_addr_rs, int ctb_addr_ts)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int ctb_size = 1 << sps->log2_ctb_size;
+    int ctb_addr_in_slice = ctb_addr_rs - d->sh.slice_addr;
+
+    d->tab_slice_address[ctb_addr_rs] = d->sh.slice_addr;
+    if (pps->entropy_coding_sync_enabled_flag) {
+        if (x_ctb == 0 && (y_ctb & (ctb_size - 1)) == 0)
+            d->first_qp_group = 1;
+        d->end_of_tiles_x = sps->width;
+    } else if (pps->tiles_enabled_flag) {
+        if (ctb_addr_ts &&
+            pps->tile_id[ctb_addr_ts] != pps->tile_id[ctb_addr_ts - 1]) {
+            int idxX = pps->col_idxX[x_ctb >> sps->log2_ctb_size];
+            d->end_of_tiles_x = x_ctb + (pps->column_width[idxX] << sps->log2_ctb_size);
+            d->first_qp_group = 1;
+        }
+    } else {
+        d->end_of_tiles_x = sps->width;
+    }
+    d->end_of_tiles_y = y_ctb + ctb_size;
+    if (d->end_of_tiles_y > sps->height)
+        d->end_of_tiles_y = sps->height;
+    d->boundary_flags = 0;
+    if (pps->tiles_enabled_flag) {
+        if (x_ctb > 0 &&
+            pps->tile_id[ctb_addr_ts] !=
+            pps->tile_id[pps->ctb_addr_rs_to_ts[ctb_addr_rs - 1]])
+            d->boundary_flags |= STB_HEVC_BOUNDARY_LEFT_TILE;
+        if (x_ctb > 0 &&
+            d->tab_slice_address[ctb_addr_rs] !=
+            d->tab_slice_address[ctb_addr_rs - 1])
+            d->boundary_flags |= STB_HEVC_BOUNDARY_LEFT_SLICE;
+        if (y_ctb > 0 &&
+            pps->tile_id[ctb_addr_ts] !=
+            pps->tile_id[pps->ctb_addr_rs_to_ts[ctb_addr_rs - sps->ctb_width]])
+            d->boundary_flags |= STB_HEVC_BOUNDARY_UPPER_TILE;
+        if (y_ctb > 0 &&
+            d->tab_slice_address[ctb_addr_rs] !=
+            d->tab_slice_address[ctb_addr_rs - sps->ctb_width])
+            d->boundary_flags |= STB_HEVC_BOUNDARY_UPPER_SLICE;
+    } else {
+        if (ctb_addr_in_slice <= 0)
+            d->boundary_flags |= STB_HEVC_BOUNDARY_LEFT_SLICE;
+        if (ctb_addr_in_slice < sps->ctb_width)
+            d->boundary_flags |= STB_HEVC_BOUNDARY_UPPER_SLICE;
+    }
+    d->ctb_left_flag = (x_ctb > 0) && (ctb_addr_in_slice > 0) &&
+                       !(d->boundary_flags & STB_HEVC_BOUNDARY_LEFT_TILE);
+    d->ctb_up_flag = (y_ctb > 0) &&
+                     (ctb_addr_in_slice >= sps->ctb_width) &&
+                     !(d->boundary_flags & STB_HEVC_BOUNDARY_UPPER_TILE);
+    d->ctb_up_right_flag = (y_ctb > 0) &&
+                           (ctb_addr_in_slice + 1 >= sps->ctb_width) &&
+                           (pps->tile_id[ctb_addr_ts] ==
+                            pps->tile_id[pps->ctb_addr_rs_to_ts[
+                                ctb_addr_rs + 1 - sps->ctb_width]]);
+    d->ctb_up_left_flag = (x_ctb > 0) && (y_ctb > 0) &&
+                          (ctb_addr_in_slice - 1 >= sps->ctb_width) &&
+                          (pps->tile_id[ctb_addr_ts] ==
+                           pps->tile_id[pps->ctb_addr_rs_to_ts[
+                               ctb_addr_rs - 1 - sps->ctb_width]]);
+}
+
+static int stb_hevc_decode_ctb(struct stb_hevc_dec *d,
+                               int ctb_addr_rs, int ctb_addr_ts)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int x_ctb = (ctb_addr_rs % sps->ctb_width) << sps->log2_ctb_size;
+    int y_ctb = (ctb_addr_rs / sps->ctb_width) << sps->log2_ctb_size;
+    int ret;
+    stb_hevc_decode_neighbour(d, x_ctb, y_ctb, ctb_addr_rs, ctb_addr_ts);
+    stb_hevc_parse_sao_params(d, x_ctb >> sps->log2_ctb_size,
+                              y_ctb >> sps->log2_ctb_size);
+    d->deblock_beta[ctb_addr_rs] = d->sh.beta_offset;
+    d->deblock_tc[ctb_addr_rs] = d->sh.tc_offset;
+    d->filter_slice_edges[ctb_addr_rs] =
+        (stbv_u8)(d->sh.slice_loop_filter_across_slices_enabled_flag ? 1 : 0);
+    ret = stb_hevc_hls_coding_quadtree(d, x_ctb, y_ctb, sps->log2_ctb_size, 0);
+    if (ret < 0) {
+        d->tab_slice_address[ctb_addr_rs] = -1;
+        return ret;
+    }
+    return ret;
+}
+
+static int stb_hevc_cabac_reinit(struct stb_hevc_dec *d)
+{
+    const stbv_u8 *ptr = d->cabac.bytestream;
+    if (d->cabac.low & 1)
+        ptr--;
+    if (d->cabac.low & 0x1FF)
+        ptr--;
+    if (ptr < d->cabac.bytestream_start || ptr > d->cabac.bytestream_end)
+        return -1;
+    return stb_hevc_cabac_init(&d->cabac, ptr,
+                               (size_t)(d->cabac.bytestream_end - ptr));
+}
+
+static int stb_hevc_decode_slice_data(struct stb_hevc_dec *d,
+                                      const stbv_u8 *data, size_t size)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    const struct stb_hevc_pps *pps = d->pps;
+    int ctb_addr_ts;
+    int more_data = 1;
+    int ret;
+    int first_ts;
+
+    if (!pps->mapping_ready)
+        return -1;
+    d->first_qp_group = 1;
+    d->qPy_pred = d->sh.slice_qp;
+    d->qp_y = (signed char)d->sh.slice_qp;
+    d->cu_qp_offset_cb = 0;
+    d->cu_qp_offset_cr = 0;
+    if (pps->tiles_enabled_flag && pps->num_tile_columns > 0)
+        d->end_of_tiles_x = pps->column_width[0] << sps->log2_ctb_size;
+    else
+        d->end_of_tiles_x = sps->width;
+
+    first_ts = pps->ctb_addr_rs_to_ts[d->sh.slice_segment_addr];
+    ctb_addr_ts = first_ts;
+    while (more_data && ctb_addr_ts < sps->ctb_size) {
+        int ctb_addr_rs = pps->ctb_addr_ts_to_rs[ctb_addr_ts];
+        if (ctb_addr_ts == first_ts) {
+            if (stb_hevc_cabac_init(&d->cabac, data, size) < 0)
+                return -1;
+            stb_hevc_cabac_init_states(&d->cstate, d->sh.slice_qp);
+            if (!d->sh.first_slice_in_pic_flag &&
+                pps->entropy_coding_sync_enabled_flag) {
+                if (ctb_addr_ts % sps->ctb_width == 0) {
+                    if (sps->ctb_width == 1)
+                        stb_hevc_cabac_init_states(&d->cstate, d->sh.slice_qp);
+                }
+            }
+        } else {
+            if (pps->tiles_enabled_flag &&
+                pps->tile_id[ctb_addr_ts] != pps->tile_id[ctb_addr_ts - 1]) {
+                if (stb_hevc_cabac_reinit(d) < 0)
+                    return -1;
+                stb_hevc_cabac_init_states(&d->cstate, d->sh.slice_qp);
+            }
+            if (pps->entropy_coding_sync_enabled_flag &&
+                ctb_addr_ts % sps->ctb_width == 0) {
+                stb_hevc_cabac_terminate(&d->cabac);
+                if (stb_hevc_cabac_reinit(d) < 0)
+                    return -1;
+                if (sps->ctb_width == 1) {
+                    stb_hevc_cabac_init_states(&d->cstate, d->sh.slice_qp);
+                } else {
+                    memcpy(d->cstate.state, d->common_cstate.state, 199);
+                    if (sps->persistent_rice_adaptation_enabled)
+                        memcpy(d->cstate.stat_coeff,
+                               d->common_cstate.stat_coeff, 4);
+                }
+            }
+        }
+        ret = stb_hevc_decode_ctb(d, ctb_addr_rs, ctb_addr_ts);
+        if (ret < 0)
+            return ret;
+        more_data = ret;
+        if (pps->entropy_coding_sync_enabled_flag) {
+            int next_ts = ctb_addr_ts + 1;
+            if (next_ts % sps->ctb_width == 2 ||
+                (sps->ctb_width == 2 &&
+                 next_ts % sps->ctb_width == 0)) {
+                memcpy(d->common_cstate.state, d->cstate.state, 199);
+                if (sps->persistent_rice_adaptation_enabled)
+                    memcpy(d->common_cstate.stat_coeff,
+                           d->cstate.stat_coeff, 4);
+            }
+        }
+        ctb_addr_ts++;
+    }
+    return 0;
+}
+
+static int stb_hevc_finish_picture(struct stb_hevc_dec *d)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int ctb;
+    int c, y;
+    int c_count = sps->chroma_format_idc ? 3 : 1;
+    if (!d->picture_first_slice_seen)
+        return -1;
+
+    /* Deblock all CTBs in raster order. */
+#ifndef STB_HEVC_NO_DEBLOCK
+    for (ctb = 0; ctb < sps->ctb_size; ctb++) {
+        int x = (ctb % sps->ctb_width) << sps->log2_ctb_size;
+        int y2 = (ctb / sps->ctb_width) << sps->log2_ctb_size;
+        stb_hevc_deblocking_filter_ctb(d, x, y2);
+    }
+#endif
+#ifndef STB_HEVC_NO_SAO
+    if (sps->sao_enabled) {
+        for (c = 0; c < c_count; c++) {
+            int bytes = d->stride[c] * d->plane_h[c];
+            memcpy(d->sao_src[c], d->plane[c], (size_t)bytes * sizeof(stbv_u16));
+        }
+        for (ctb = 0; ctb < sps->ctb_size; ctb++) {
+            int x = ctb % sps->ctb_width;
+            int y2 = ctb / sps->ctb_width;
+            stb_hevc_sao_filter_ctb(d, x, y2);
+        }
+    }
+#endif
+    (void)y;
+    return 0;
+}
+
+/* ---- NAL feeding / unescape ---- */
+
+static int stb_hevc_unescape_nal(const stbv_u8 *src, size_t size,
+                                 stbv_u8 *dst, size_t *dst_size)
+{
+    size_t i, o = 0;
+    int zeros = 0;
+    memset(dst, 0, size + 64);
+    for (i = 0; i < size; i++) {
+        stbv_u8 b = src[i];
+        if (zeros >= 2 && b == 3) {
+            zeros = 0;
+            continue;
+        }
+        dst[o++] = b;
+        if (b == 0)
+            zeros++;
+        else
+            zeros = 0;
+    }
+    *dst_size = o;
+    return 0;
+}
+
+static int stb_hevc_parse_nal(struct stb_hevc_dec *d,
+                              const stbv_u8 *raw, size_t raw_size);
+
+static int stb_hevc_feed_nal_unescaped(struct stb_hevc_dec *d,
+                                       const stbv_u8 *buf, size_t size)
+{
+    struct stb_av1_getbits gb;
+    int first16;
+    int nal_type, layer, tid_plus1;
+    stb_av1_getbits_init(&gb, buf, size);
+    if (size < 2)
+        return -1;
+    first16 = (int)stb_av1_get_bits(&gb, 16);
+    if (first16 & 0x8000)
+        return -1;
+    nal_type = (first16 >> 9) & 0x3f;
+    layer = ((first16 >> 8) & 1) << 5 | ((first16 >> 3) & 0x1f);
+    tid_plus1 = first16 & 7;
+    if (!tid_plus1)
+        return -1;
+    d->nal_unit_type = nal_type;
+    d->nuh_layer_id = layer;
+    d->temporal_id = tid_plus1 - 1;
+
+    if (nal_type == 32 || nal_type == 39 || nal_type == 40) {
+        return 0; /* VPS / SEI ignored */
+    } else if (nal_type == 33) {
+        struct stb_hevc_sps *sps =
+            (struct stb_hevc_sps *)stb_avif_malloc(sizeof(*sps));
+        if (!sps) return -1;
+        memset(sps, 0, sizeof(*sps));
+        if (stb_hevc_parse_sps(sps, &gb) < 0 || gb.error) {
+            stb_avif_free_internal(sps);
+            return -1;
+        }
+        if (d->sps_list[sps->id])
+            stb_avif_free_internal(d->sps_list[sps->id]);
+        d->sps_list[sps->id] = sps;
+        return 0;
+    } else if (nal_type == 34) {
+        int pps_id;
+        struct stb_hevc_pps *pps;
+        struct stb_av1_getbits peek;
+        stb_av1_getbits_init(&peek, buf, size);
+        stb_av1_get_bits(&peek, 16);
+        pps_id = stb_hevc_gb_ue(&peek);
+        if (peek.error || pps_id < 0 || pps_id >= 64)
+            return -1;
+        {
+            struct stb_av1_getbits pps_gb;
+            int sps_id;
+            stb_av1_getbits_init(&pps_gb, buf, size);
+            stb_av1_get_bits(&pps_gb, 16);
+            (void)stb_hevc_gb_ue(&pps_gb);
+            sps_id = stb_hevc_gb_ue(&pps_gb);
+            if (pps_gb.error || sps_id < 0 || sps_id >= 16 ||
+                !d->sps_list[sps_id])
+                return -1;
+            pps = (struct stb_hevc_pps *)stb_avif_malloc(sizeof(*pps));
+            if (!pps) return -1;
+            memset(pps, 0, sizeof(*pps));
+            if (stb_hevc_parse_pps(pps, &gb, d->sps_list[sps_id]) < 0 ||
+                gb.error) {
+                int k;
+                if (pps->ctb_addr_rs_to_ts) stb_avif_free_internal(pps->ctb_addr_rs_to_ts);
+                if (pps->ctb_addr_ts_to_rs) stb_avif_free_internal(pps->ctb_addr_ts_to_rs);
+                if (pps->tile_id) stb_avif_free_internal(pps->tile_id);
+                if (pps->col_idxX) stb_avif_free_internal(pps->col_idxX);
+                stb_avif_free_internal(pps);
+                (void)k;
+                return -1;
+            }
+            if (d->pps_list[pps_id])
+                stb_hevc_free_pps(d->pps_list[pps_id]);
+            d->pps_list[pps_id] = pps;
+            return 0;
+        }
+    } else if (nal_type == 19 || nal_type == 20) {
+        if (stb_hevc_parse_slice_header(d, &gb, nal_type) < 0)
+            return -1;
+        if (d->sh.first_slice_in_pic_flag) {
+            if (!d->sps || !d->pps)
+                return -1;
+            if (stb_hevc_alloc_picture(d, d->sps, d->pps) < 0)
+                return -1;
+            d->picture_first_slice_seen = 1;
+        } else if (!d->picture_first_slice_seen) {
+            return -1;
+        }
+        if ((size_t)d->sh.data_offset >= size)
+            return -1;
+        if (stb_hevc_decode_slice_data(d, buf + d->sh.data_offset,
+                                       size - (size_t)d->sh.data_offset) < 0)
+            return -1;
+        return 0;
+    }
+    return 0;
+}
+
+static int stb_hevc_parse_nal(struct stb_hevc_dec *d,
+                              const stbv_u8 *raw, size_t raw_size)
+{
+    stbv_u8 *buf;
+    size_t unescaped = 0;
+    int ret;
+    buf = (stbv_u8 *)stb_avif_malloc(raw_size + 64);
+    if (!buf)
+        return -1;
+    stb_hevc_unescape_nal(raw, raw_size, buf, &unescaped);
+    ret = stb_hevc_feed_nal_unescaped(d, buf, unescaped);
+    stb_avif_free_internal(buf);
+    return ret;
+}
+
+static int stb_hevc_decode_hevc(const stbv_u8 *hvcc, size_t hvcc_size,
+                                const stbv_u8 *data, size_t data_size,
+                                struct stb_hevc_dec *d)
+{
+    int length_size = 4;
+    int num_arrays = 0;
+    size_t p;
+    int ai;
+    memset(d, 0, sizeof(*d));
+    d->slice_initialized = 0;
+
+    if (hvcc && hvcc_size >= 23) {
+        int r;
+        length_size = (hvcc[21] & 3) + 1;
+        num_arrays = hvcc[22];
+        p = 23;
+        for (ai = 0; ai < num_arrays; ai++) {
+            int nals, ni;
+            if (p + 3 > hvcc_size)
+                goto bad;
+            /* array_completeness + reserved + NAL_unit_type */
+            nals = (hvcc[p + 1] << 8) | hvcc[p + 2];
+            p += 3;
+            for (ni = 0; ni < nals; ni++) {
+                int len;
+                if (p + 2 > hvcc_size)
+                    goto bad;
+                len = (hvcc[p] << 8) | hvcc[p + 1];
+                p += 2;
+                if ((size_t)len > hvcc_size - p)
+                    goto bad;
+                r = stb_hevc_parse_nal(d, hvcc + p, (size_t)len);
+                if (r < 0)
+                    goto bad;
+                p += (size_t)len;
+            }
+        }
+    }
+    if (data && data_size) {
+        p = 0;
+        while (p + (size_t)length_size <= data_size) {
+            stbv_u32 len = 0;
+            int i;
+            for (i = 0; i < length_size; i++)
+                len = (len << 8) | data[p + (size_t)i];
+            p += (size_t)length_size;
+            if (len == 0) {
+                /* trailing padding / zero-length NAL */
+                continue;
+            }
+            if ((size_t)len > data_size - p)
+                goto bad;
+            if (stb_hevc_parse_nal(d, data + p, (size_t)len) < 0)
+                goto bad;
+            p += (size_t)len;
+        }
+    }
+    if (!d->picture_first_slice_seen)
+        goto bad;
+    if (stb_hevc_finish_picture(d) < 0)
+        goto bad;
+    return 0;
+bad:
+    stb_hevc_dec_free(d);
+    return -1;
+}
+
+#endif /* STB_HEVC_DECODE_H */
+
+/* ===== stb_hevc_heic.h ===== */
+/*
+ * stb_hevc_heic.h - minimal HEIF/HEIC container parser and decoder glue.
+ */
+#ifndef STB_HEVC_HEIC_H
+#define STB_HEVC_HEIC_H
+
+
+#define STB_HEIC_MAX_ITEMS 256
+#define STB_HEIC_MAX_EXTENTS 8
+#define STB_HEIC_MAX_PROPS 64
+#define STB_HEIC_MAX_ASSOC 16
+#define STB_HEIC_MAX_AUX 64
+#define STB_HEIC_MAX_DIMG 512
+
+struct stb_heic_extent {
+    stbv_u64 off;
+    stbv_u64 len;
+    int method;
+};
+
+struct stb_heic_item {
+    int id;
+    char type[4];
+    int has_type;
+    int extent_count;
+    struct stb_heic_extent ext[STB_HEIC_MAX_EXTENTS];
+};
+
+struct stb_heic_prop {
+    stbv_u32 type;
+    const stbv_u8 *data;
+    size_t size;
+    int width, height;
+    int colr_primaries, colr_transfer, colr_matrix, colr_full_range;
+    int has_colr;
+    int has_clap;
+    int clap_wN, clap_wD, clap_hN, clap_hD;
+    int clap_horizN, clap_horizD, clap_vertN, clap_vertD;
+    int irot_angle;
+    int imir_axis;
+};
+
+struct stb_heic_file {
+    const stbv_u8 *file;
+    size_t size;
+    int primary_id;
+    int item_count;
+    struct stb_heic_item items[STB_HEIC_MAX_ITEMS];
+    int prop_count;
+    struct stb_heic_prop props[STB_HEIC_MAX_PROPS];
+    int assoc_count;
+    struct {
+        int item_id;
+        int count;
+        int idx[STB_HEIC_MAX_ASSOC];
+    } assoc[STB_HEIC_MAX_ITEMS];
+    int aux_count;
+    int aux_from[STB_HEIC_MAX_AUX];
+    int aux_to[STB_HEIC_MAX_AUX];
+    int dimg_count;
+    int dimg_from[STB_HEIC_MAX_DIMG];
+    int dimg_to[STB_HEIC_MAX_DIMG];
+    int has_idat;
+    size_t idat_data_off;
+    size_t idat_size;
+};
+
+static stbv_u32 stb_heic_be32(const stbv_u8 *p)
+{
+    return ((stbv_u32)p[0] << 24) | ((stbv_u32)p[1] << 16) |
+           ((stbv_u32)p[2] << 8) | (stbv_u32)p[3];
+}
+
+static stbv_u64 stb_heic_be64(const stbv_u8 *p)
+{
+    return ((stbv_u64)stb_heic_be32(p) << 32) | (stbv_u64)stb_heic_be32(p + 4);
+}
+
+static stbv_u64 stb_heic_read_uint(const stbv_u8 *p, int n)
+{
+    stbv_u64 v = 0;
+    int i;
+    for (i = 0; i < n; i++)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+static int stb_heic_next_box(const stbv_u8 *data, size_t end, size_t *pos,
+                             stbv_u32 *type, size_t *payload,
+                             size_t *payload_size)
+{
+    size_t p = *pos;
+    stbv_u32 sz32;
+    stbv_u64 sz;
+    size_t hdr = 8;
+    if (p + 8 > end)
+        return 0;
+    sz32 = stb_heic_be32(data + p);
+    *type = stb_heic_be32(data + p + 4);
+    sz = sz32;
+    if (sz32 == 1) {
+        if (p + 16 > end)
+            return -1;
+        sz = stb_heic_be64(data + p + 8);
+        hdr = 16;
+    } else if (sz32 == 0) {
+        sz = (stbv_u64)(end - p);
+    }
+    if (sz < (stbv_u64)hdr || sz > (stbv_u64)(end - p))
+        return -1;
+    *payload = p + hdr;
+    *payload_size = (size_t)sz - hdr;
+    *pos = p + (size_t)sz;
+    return 1;
+}
+
+static struct stb_heic_item *stb_heic_get_item(struct stb_heic_file *f, int id,
+                                               int create)
+{
+    int i;
+    for (i = 0; i < f->item_count; i++)
+        if (f->items[i].id == id)
+            return &f->items[i];
+    if (!create || f->item_count >= STB_HEIC_MAX_ITEMS)
+        return 0;
+    i = f->item_count++;
+    memset(&f->items[i], 0, sizeof(f->items[i]));
+    f->items[i].id = id;
+    return &f->items[i];
+}
+
+static int stb_heic_parse_pitm(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    if (size < 6)
+        return -1;
+    if (p[0] == 0)
+        f->primary_id = (int)stb_heic_read_uint(p + 4, 2);
+    else {
+        if (size < 8)
+            return -1;
+        f->primary_id = (int)stb_heic_read_uint(p + 4, 4);
+    }
+    return 0;
+}
+
+static int stb_heic_parse_iloc(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    int version;
+    int offset_size, length_size, base_offset_size, index_size;
+    size_t off;
+    stbv_u32 item_count, ii;
+    if (size < 6)
+        return -1;
+    version = p[0];
+    offset_size = (p[4] >> 4) & 0xf;
+    length_size = p[4] & 0xf;
+    base_offset_size = (p[5] >> 4) & 0xf;
+    index_size = p[5] & 0xf;
+    off = 6;
+    if (version == 1 || version == 2) {
+        /* index_size applies only to extents (version 1/2) */
+    } else {
+        index_size = 0;
+    }
+    if (version < 2) {
+        if (off + 2 > size) return -1;
+        item_count = (stbv_u32)stb_heic_read_uint(p + off, 2);
+        off += 2;
+    } else {
+        if (off + 4 > size) return -1;
+        item_count = (stbv_u32)stb_heic_read_uint(p + off, 4);
+        off += 4;
+    }
+    if (item_count > STB_HEIC_MAX_ITEMS * 4)
+        return -1;
+    for (ii = 0; ii < item_count; ii++) {
+        int item_id;
+        int method = 0;
+        stbv_u64 base_offset = 0;
+        int data_ref_index;
+        int extent_count, ei;
+        struct stb_heic_item *item;
+        if (version < 2) {
+            if (off + 2 > size) return -1;
+            item_id = (int)stb_heic_read_uint(p + off, 2);
+            off += 2;
+        } else {
+            if (off + 4 > size) return -1;
+            item_id = (int)stb_heic_read_uint(p + off, 4);
+            off += 4;
+        }
+        if (version == 1 || version == 2) {
+            if (off + 2 > size) return -1;
+            method = (int)(stb_heic_read_uint(p + off, 2) & 0xf);
+            off += 2;
+        }
+        if (off + 2 > size) return -1;
+        data_ref_index = (int)stb_heic_read_uint(p + off, 2);
+        off += 2;
+        (void)data_ref_index;
+        if (off + (size_t)base_offset_size > size) return -1;
+        base_offset = stb_heic_read_uint(p + off, base_offset_size);
+        off += (size_t)base_offset_size;
+        if (off + 2 > size) return -1;
+        extent_count = (int)stb_heic_read_uint(p + off, 2);
+        off += 2;
+        item = stb_heic_get_item(f, item_id, 1);
+        if (!item)
+            return -1;
+        item->extent_count = 0;
+        for (ei = 0; ei < extent_count; ei++) {
+            stbv_u64 ext_index = 0, ext_off = 0, ext_len = 0;
+            if (off + (size_t)(index_size + offset_size + length_size) > size)
+                return -1;
+            if (index_size) {
+                ext_index = stb_heic_read_uint(p + off, index_size);
+                off += (size_t)index_size;
+            }
+            ext_off = stb_heic_read_uint(p + off, offset_size);
+            off += (size_t)offset_size;
+            ext_len = stb_heic_read_uint(p + off, length_size);
+            off += (size_t)length_size;
+            if (item->extent_count < STB_HEIC_MAX_EXTENTS) {
+                struct stb_heic_extent *e = &item->ext[item->extent_count++];
+                e->method = method;
+                e->off = base_offset + ext_off;
+                e->len = ext_len;
+                if (length_size == 0) {
+                    if (e->off < (stbv_u64)f->size)
+                        e->len = (stbv_u64)f->size - e->off;
+                    else
+                        e->len = 0;
+                }
+            }
+            (void)ext_index;
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_iinf(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    int version;
+    size_t off;
+    stbv_u32 count;
+    if (size < 4)
+        return -1;
+    version = p[0];
+    off = 4;
+    if (version == 0) {
+        if (off + 2 > size) return -1;
+        count = (stbv_u32)stb_heic_read_uint(p + off, 2);
+        off += 2;
+    } else {
+        if (off + 4 > size) return -1;
+        count = (stbv_u32)stb_heic_read_uint(p + off, 4);
+        off += 4;
+    }
+    (void)count;
+    while (off + 8 <= size) {
+        stbv_u32 type;
+        size_t payload, psize;
+        size_t pos = off;
+        int r = stb_heic_next_box(p, size, &pos, &type, &payload, &psize);
+        if (r < 0) return -1;
+        if (r == 0) break;
+        off = pos;
+        if (type == STB_AVIF_FOURCC('i', 'n', 'f', 'e')) {
+            int ver;
+            int id;
+            struct stb_heic_item *item;
+            size_t q;
+            if (psize < 12) return -1;
+            ver = p[payload];
+            q = payload + 4;
+            if (ver >= 3) {
+                if (q + 4 > payload + psize) return -1;
+                id = (int)stb_heic_read_uint(p + q, 4);
+                q += 4;
+            } else {
+                if (q + 2 > payload + psize) return -1;
+                id = (int)stb_heic_read_uint(p + q, 2);
+                q += 2;
+            }
+            if (q + 6 > payload + psize) return -1;
+            q += 2; /* protection index */
+            item = stb_heic_get_item(f, id, 1);
+            if (!item) return -1;
+            item->type[0] = (char)p[q];
+            item->type[1] = (char)p[q + 1];
+            item->type[2] = (char)p[q + 2];
+            item->type[3] = (char)p[q + 3];
+            item->has_type = 1;
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_iref(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    int version;
+    size_t off;
+    if (size < 4) return -1;
+    version = p[0];
+    off = 4;
+    while (off + 8 <= size) {
+        stbv_u32 type;
+        size_t payload, psize;
+        size_t pos = off;
+        int r = stb_heic_next_box(p, size, &pos, &type, &payload, &psize);
+        if (r < 0) return -1;
+        if (r == 0) break;
+        off = pos;
+        if (type == STB_AVIF_FOURCC('a', 'u', 'x', 'l') ||
+            type == STB_AVIF_FOURCC('d', 'i', 'm', 'g')) {
+            int id_size = (version == 0) ? 2 : 4;
+            size_t q = payload;
+            int from_id, ref_count, ri;
+            if (q + (size_t)(id_size + 2) > payload + psize)
+                return -1;
+            from_id = (int)stb_heic_read_uint(p + q, id_size);
+            q += (size_t)id_size;
+            ref_count = (int)stb_heic_read_uint(p + q, 2);
+            q += 2;
+            for (ri = 0; ri < ref_count; ri++) {
+                int to_id;
+                if (q + (size_t)id_size > payload + psize) break;
+                to_id = (int)stb_heic_read_uint(p + q, id_size);
+                q += (size_t)id_size;
+                if (type == STB_AVIF_FOURCC('a', 'u', 'x', 'l')) {
+                    if (f->aux_count < STB_HEIC_MAX_AUX) {
+                        f->aux_from[f->aux_count] = from_id;
+                        f->aux_to[f->aux_count] = to_id;
+                        f->aux_count++;
+                    }
+                } else {
+                    if (f->dimg_count < STB_HEIC_MAX_DIMG) {
+                        f->dimg_from[f->dimg_count] = from_id;
+                        f->dimg_to[f->dimg_count] = to_id;
+                        f->dimg_count++;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_ipco(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    size_t off = 0;
+    while (off + 8 <= size) {
+        stbv_u32 type;
+        size_t payload, psize;
+        size_t pos = off;
+        int r = stb_heic_next_box(p, size, &pos, &type, &payload, &psize);
+        int idx;
+        if (r < 0) return -1;
+        if (r == 0) break;
+        off = pos;
+        idx = f->prop_count;
+        f->prop_count++;
+        if (idx < STB_HEIC_MAX_PROPS) {
+            struct stb_heic_prop *pr = &f->props[idx];
+            memset(pr, 0, sizeof(*pr));
+            pr->type = type;
+            pr->data = p + payload;
+            pr->size = psize;
+            if (type == STB_AVIF_FOURCC('i', 's', 'p', 'e') && psize >= 12) {
+                pr->width = (int)stb_heic_be32(p + payload + 4);
+                pr->height = (int)stb_heic_be32(p + payload + 8);
+            } else if (type == STB_AVIF_FOURCC('c', 'o', 'l', 'r') &&
+                       psize >= 11 &&
+                       p[payload] == 'n' && p[payload + 1] == 'c' &&
+                       p[payload + 2] == 'l' && p[payload + 3] == 'x') {
+                pr->has_colr = 1;
+                pr->colr_primaries = (int)stb_heic_read_uint(p + payload + 4, 2);
+                pr->colr_transfer = (int)stb_heic_read_uint(p + payload + 6, 2);
+                pr->colr_matrix = (int)stb_heic_read_uint(p + payload + 8, 2);
+                pr->colr_full_range = (p[payload + 10] & 0x80) ? 1 : 0;
+            } else if (type == STB_AVIF_FOURCC('c', 'l', 'a', 'p') &&
+                       psize >= 32) {
+                pr->has_clap = 1;
+                pr->clap_wN = (int)stb_heic_be32(p + payload + 0);
+                pr->clap_wD = (int)stb_heic_be32(p + payload + 4);
+                pr->clap_hN = (int)stb_heic_be32(p + payload + 8);
+                pr->clap_hD = (int)stb_heic_be32(p + payload + 12);
+                pr->clap_horizN = (int)stb_heic_be32(p + payload + 16);
+                pr->clap_horizD = (int)stb_heic_be32(p + payload + 20);
+                pr->clap_vertN = (int)stb_heic_be32(p + payload + 24);
+                pr->clap_vertD = (int)stb_heic_be32(p + payload + 28);
+            } else if (type == STB_AVIF_FOURCC('i', 'r', 'o', 't') &&
+                       psize >= 1) {
+                pr->irot_angle = p[payload] & 3;
+            } else if (type == STB_AVIF_FOURCC('i', 'm', 'i', 'r') &&
+                       psize >= 1) {
+                pr->imir_axis = p[payload] & 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_ipma(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    int version;
+    stbv_u32 flags;
+    stbv_u32 entry_count, ei;
+    size_t off = 8;
+    if (size < 8) return -1;
+    version = p[0];
+    flags = ((stbv_u32)p[1] << 16) | ((stbv_u32)p[2] << 8) | p[3];
+    entry_count = stb_heic_be32(p + 4);
+    for (ei = 0; ei < entry_count; ei++) {
+        int item_id, acount, ai, entry_index;
+        if (version < 1) {
+            if (off + 2 > size) return -1;
+            item_id = (int)stb_heic_read_uint(p + off, 2);
+            off += 2;
+        } else {
+            if (off + 4 > size) return -1;
+            item_id = (int)stb_heic_read_uint(p + off, 4);
+            off += 4;
+        }
+        if (off + 1 > size) return -1;
+        acount = p[off++];
+        entry_index = -1;
+        {
+            int i2;
+            for (i2 = 0; i2 < f->assoc_count; i2++)
+                if (f->assoc[i2].item_id == item_id) {
+                    entry_index = i2;
+                    break;
+                }
+        }
+        if (entry_index < 0 && f->assoc_count < STB_HEIC_MAX_ITEMS) {
+            entry_index = f->assoc_count++;
+            f->assoc[entry_index].item_id = item_id;
+            f->assoc[entry_index].count = 0;
+        }
+        for (ai = 0; ai < acount; ai++) {
+            int prop_idx;
+            if (flags & 1) {
+                if (off + 2 > size) return -1;
+                prop_idx = (int)stb_heic_read_uint(p + off, 2) & 0x7fff;
+                off += 2;
+            } else {
+                if (off + 1 > size) return -1;
+                prop_idx = p[off++] & 0x7f;
+            }
+            if (entry_index >= 0 &&
+                f->assoc[entry_index].count < STB_HEIC_MAX_ASSOC)
+                f->assoc[entry_index].idx[f->assoc[entry_index].count++] =
+                    prop_idx;
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_iprp(struct stb_heic_file *f,
+                               const stbv_u8 *p, size_t size)
+{
+    size_t off = 0;
+    while (off + 8 <= size) {
+        stbv_u32 type;
+        size_t payload, psize;
+        size_t pos = off;
+        int r = stb_heic_next_box(p, size, &pos, &type, &payload, &psize);
+        if (r < 0) return -1;
+        if (r == 0) break;
+        off = pos;
+        if (type == STB_AVIF_FOURCC('i', 'p', 'c', 'o')) {
+            if (stb_heic_parse_ipco(f, p + payload, psize) < 0)
+                return -1;
+        } else if (type == STB_AVIF_FOURCC('i', 'p', 'm', 'a')) {
+            if (stb_heic_parse_ipma(f, p + payload, psize) < 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_parse_meta(struct stb_heic_file *f)
+{
+    size_t pos = 0;
+    stbv_u32 type;
+    size_t meta_payload = 0, meta_size = 0;
+    int found_meta = 0;
+    while (pos + 8 <= f->size) {
+        size_t payload, psize;
+        int r = stb_heic_next_box(f->file, f->size, &pos, &type,
+                                  &payload, &psize);
+        if (r < 0) return -1;
+        if (r == 0) break;
+        if (type == STB_AVIF_FOURCC('m', 'e', 't', 'a')) {
+            meta_payload = payload;
+            meta_size = psize;
+            found_meta = 1;
+            break;
+        }
+    }
+    if (!found_meta || meta_size < 4)
+        return -1;
+    {
+        size_t off = meta_payload + 4;
+        size_t end = meta_payload + meta_size;
+        while (off + 8 <= end) {
+            size_t p, psize;
+            size_t bpos = off;
+            int r = stb_heic_next_box(f->file, end, &bpos, &type, &p, &psize);
+            if (r < 0) return -1;
+            if (r == 0) break;
+            off = bpos;
+            if (type == STB_AVIF_FOURCC('p', 'i', 't', 'm')) {
+                if (stb_heic_parse_pitm(f, f->file + p, psize) < 0)
+                    return -1;
+            } else if (type == STB_AVIF_FOURCC('i', 'l', 'o', 'c')) {
+                if (stb_heic_parse_iloc(f, f->file + p, psize) < 0)
+                    return -1;
+            } else if (type == STB_AVIF_FOURCC('i', 'i', 'n', 'f')) {
+                if (stb_heic_parse_iinf(f, f->file + p, psize) < 0)
+                    return -1;
+            } else if (type == STB_AVIF_FOURCC('i', 'r', 'e', 'f')) {
+                if (stb_heic_parse_iref(f, f->file + p, psize) < 0)
+                    return -1;
+            } else if (type == STB_AVIF_FOURCC('i', 'p', 'r', 'p')) {
+                if (stb_heic_parse_iprp(f, f->file + p, psize) < 0)
+                    return -1;
+            } else if (type == STB_AVIF_FOURCC('i', 'd', 'a', 't')) {
+                f->has_idat = 1;
+                f->idat_data_off = p;
+                f->idat_size = psize;
+            }
+        }
+    }
+    if (f->primary_id == 0)
+        f->primary_id = 1;
+    return 0;
+}
+
+static int stb_heic_item_has_prop(struct stb_heic_file *f, int item_id,
+                                  stbv_u32 prop_type,
+                                  struct stb_heic_prop **out_prop)
+{
+    int i, j;
+    for (i = 0; i < f->assoc_count; i++) {
+        if (f->assoc[i].item_id != item_id)
+            continue;
+        for (j = 0; j < f->assoc[i].count; j++) {
+            int idx = f->assoc[i].idx[j] - 1;
+            if (idx >= 0 && idx < f->prop_count && idx < STB_HEIC_MAX_PROPS &&
+                f->props[idx].type == prop_type) {
+                if (out_prop) *out_prop = &f->props[idx];
+                return 1;
+            }
+        }
+    }
+    if (out_prop) *out_prop = 0;
+    return 0;
+}
+
+static struct stb_heic_prop *stb_heic_first_prop(struct stb_heic_file *f,
+                                                 stbv_u32 type)
+{
+    int i;
+    for (i = 0; i < f->prop_count && i < STB_HEIC_MAX_PROPS; i++)
+        if (f->props[i].type == type)
+            return &f->props[i];
+    return 0;
+}
+
+static int stb_heic_build_item(struct stb_heic_file *f,
+                               struct stb_heic_item *item,
+                               stbv_u8 **out, size_t *out_size)
+{
+    stbv_u64 total = 0;
+    int i;
+    stbv_u8 *buf;
+    size_t pos = 0;
+    *out = 0;
+    *out_size = 0;
+    if (!item || item->extent_count <= 0)
+        return -1;
+    for (i = 0; i < item->extent_count; i++) {
+        total += item->ext[i].len;
+        if (total > ((stbv_u64)512 * 1024 * 1024))
+            return -1;
+    }
+    if (total == 0)
+        return -1;
+    buf = (stbv_u8 *)stb_avif_malloc((size_t)total);
+    if (!buf)
+        return -1;
+    for (i = 0; i < item->extent_count; i++) {
+        struct stb_heic_extent *e = &item->ext[i];
+        stbv_u64 off = e->off;
+        if (e->method == 1) {
+            stbv_u64 idat_end;
+            if (!f->has_idat)
+                goto bad;
+            off += (stbv_u64)f->idat_data_off;
+            idat_end = (stbv_u64)f->idat_data_off + (stbv_u64)f->idat_size;
+            if (off > idat_end || e->len > idat_end - off)
+                goto bad;
+        } else if (e->method != 0) {
+            goto bad;
+        }
+        if (e->len > (stbv_u64)f->size || off > (stbv_u64)f->size ||
+            e->len > (stbv_u64)f->size - off)
+            goto bad;
+        if (e->len) {
+            memcpy(buf + pos, f->file + (size_t)off, (size_t)e->len);
+            pos += (size_t)e->len;
+        }
+    }
+    *out = buf;
+    *out_size = pos;
+    return 0;
+bad:
+    stb_avif_free_internal(buf);
+    return -1;
+}
+
+static unsigned char *stb_heic_convert_rgb(unsigned char *py, int sy,
+                                           unsigned char *pu, int su,
+                                           unsigned char *pv, int sv,
+                                           int w, int h, int ssx, int ssy,
+                                           int mono, int out_ch,
+                                           int color_range, int matrix_coeffs,
+                                           unsigned char *alpha, int astride)
+{
+    unsigned char *out;
+    int row, col;
+    int uv_w, uv_h;
+    uv_w = (w + (1 << ssx) - 1) >> ssx;
+    uv_h = (h + (1 << ssy) - 1) >> ssy;
+    if (uv_w < 1) uv_w = 1;
+    if (uv_h < 1) uv_h = 1;
+    out = (unsigned char *)stb_avif_malloc((size_t)w * (size_t)h * (size_t)out_ch);
+    if (!out)
+        return 0;
+    if (out_ch == 1) {
+        for (row = 0; row < h; row++)
+            for (col = 0; col < w; col++)
+                out[row * w + col] = py[row * sy + col];
+        return out;
+    }
+    for (row = 0; row < h; row++) {
+        for (col = 0; col < w; col++) {
+            int y_val = py[row * sy + col];
+            int u_val, v_val;
+            int r, g, b;
+            if (mono || !pu || !pv) {
+                u_val = 128;
+                v_val = 128;
+            } else if (ssx > 0 || ssy > 0) {
+                int uv_r = row >> ssy;
+                int uv_c = col >> ssx;
+                if (uv_r >= uv_h) uv_r = uv_h - 1;
+                if (uv_c >= uv_w) uv_c = uv_w - 1;
+                if (uv_r < 0) uv_r = 0;
+                if (uv_c < 0) uv_c = 0;
+                u_val = pu[uv_r * su + uv_c];
+                v_val = pv[uv_r * sv + uv_c];
+            } else {
+                u_val = pu[row * su + col];
+                v_val = pv[row * sv + col];
+            }
+            if (color_range == 0) {
+                y_val = ((y_val - 16) * 255) / 219;
+                if (y_val < 0) y_val = 0;
+                if (y_val > 255) y_val = 255;
+            }
+            u_val -= 128;
+            v_val -= 128;
+            if (matrix_coeffs == 0) {
+                r = v_val + 128;
+                g = y_val;
+                b = u_val + 128;
+            } else if (matrix_coeffs >= 8 && matrix_coeffs <= 10) {
+                r = y_val + ((378 * v_val) >> 8);
+                g = y_val - ((42 * u_val + 146 * v_val) >> 8);
+                b = y_val + ((482 * u_val) >> 8);
+            } else if (matrix_coeffs == 1 || matrix_coeffs == 2) {
+                r = y_val + ((403 * v_val) >> 8);
+                g = y_val - ((48 * u_val + 120 * v_val) >> 8);
+                b = y_val + ((475 * u_val) >> 8);
+            } else {
+                r = y_val + ((359 * v_val) >> 8);
+                g = y_val - ((88 * u_val + 183 * v_val) >> 8);
+                b = y_val + ((454 * u_val) >> 8);
+            }
+            if (r < 0) r = 0;
+            if (r > 255) r = 255;
+            if (g < 0) g = 0;
+            if (g > 255) g = 255;
+            if (b < 0) b = 0;
+            if (b > 255) b = 255;
+            out[(row * w + col) * out_ch + 0] = (unsigned char)r;
+            out[(row * w + col) * out_ch + 1] = (unsigned char)g;
+            out[(row * w + col) * out_ch + 2] = (unsigned char)b;
+            if (out_ch == 4) {
+                if (alpha)
+                    out[(row * w + col) * 4 + 3] = alpha[row * astride + col];
+                else
+                    out[(row * w + col) * 4 + 3] = 255;
+            }
+        }
+    }
+    return out;
+}
+
+static int stb_heic_div_round(int n, int d)
+{
+    if (d == 0)
+        return 0;
+    if (n >= 0)
+        return (n + d / 2) / d;
+    return -((-n + d / 2) / d);
+}
+
+static int stb_heic_copy_planes(const struct stb_hevc_dec *d,
+                                const struct stb_heic_prop *clap,
+                                unsigned char **py, int *sy,
+                                unsigned char **pu, int *su,
+                                unsigned char **pv, int *sv,
+                                int *out_w, int *out_h,
+                                int *mono, int *ssx, int *ssy)
+{
+    const struct stb_hevc_sps *sps = d->sps;
+    int bd = sps->bit_depth;
+    int sh = bd - 8;
+    int cw = sps->width - sps->conf_left - sps->conf_right;
+    int ch = sps->height - sps->conf_top - sps->conf_bottom;
+    int is_mono = sps->chroma_format_idc == 0;
+    int hx = sps->hshift[1];
+    int vy = sps->vshift[1];
+    unsigned char *y_plane, *u_plane = 0, *v_plane = 0;
+    int y_stride, u_stride = 0, v_stride = 0;
+    int x0 = sps->conf_left;
+    int y0 = sps->conf_top;
+    int row, col, ii;
+    if (clap && clap->has_clap) {
+        int aw = stb_heic_div_round(clap->clap_wN, clap->clap_wD);
+        int ah = stb_heic_div_round(clap->clap_hN, clap->clap_hD);
+        int nx = 0, ny2 = 0;
+        if (clap->clap_horizD != 0)
+            nx = stb_heic_div_round((cw - aw) * clap->clap_horizD +
+                                    2 * clap->clap_horizN,
+                                    2 * clap->clap_horizD);
+        if (clap->clap_vertD != 0)
+            ny2 = stb_heic_div_round((ch - ah) * clap->clap_vertD +
+                                     2 * clap->clap_vertN,
+                                     2 * clap->clap_vertD);
+        if (aw > 0 && ah > 0 && aw <= cw && ah <= ch) {
+            if (nx < 0) { aw += nx; nx = 0; }
+            if (ny2 < 0) { ah += ny2; ny2 = 0; }
+            if (nx + aw > cw) aw = cw - nx;
+            if (ny2 + ah > ch) ah = ch - ny2;
+            if (aw > 0 && ah > 0) {
+                x0 += nx;
+                y0 += ny2;
+                cw = aw;
+                ch = ah;
+            }
+        }
+    }
+    if (cw <= 0 || ch <= 0)
+        return -1;
+    y_stride = (cw + 31) & ~31;
+    y_plane = (unsigned char *)stb_avif_calloc((size_t)y_stride * (size_t)ch, 1);
+    if (!y_plane)
+        return -1;
+    for (row = 0; row < ch; row++) {
+        for (col = 0; col < cw; col++) {
+            unsigned v = d->plane[0][(row + y0) * d->stride[0] + (col + x0)];
+            if (sh > 0) v >>= sh;
+            if (v > 255u) v = 255u;
+            y_plane[row * y_stride + col] = (unsigned char)v;
+        }
+    }
+    if (!is_mono) {
+        int uw = (cw + (1 << hx) - 1) >> hx;
+        int uh = (ch + (1 << vy) - 1) >> vy;
+        int cx0 = x0 >> hx;
+        int cy0 = y0 >> vy;
+        int cidx;
+        u_stride = (uw + 31) & ~31;
+        v_stride = u_stride;
+        u_plane = (unsigned char *)stb_avif_calloc((size_t)u_stride * (size_t)uh, 1);
+        v_plane = (unsigned char *)stb_avif_calloc((size_t)v_stride * (size_t)uh, 1);
+        if (!u_plane || !v_plane) {
+            stb_avif_free_internal(y_plane);
+            if (u_plane) stb_avif_free_internal(u_plane);
+            if (v_plane) stb_avif_free_internal(v_plane);
+            return -1;
+        }
+        for (cidx = 1; cidx <= 2; cidx++) {
+            unsigned char *dst = cidx == 1 ? u_plane : v_plane;
+            int dst_stride = cidx == 1 ? u_stride : v_stride;
+            for (ii = 0; ii < uh; ii++) {
+                for (col = 0; col < uw; col++) {
+                    unsigned v = d->plane[cidx][(ii + cy0) * d->stride[cidx] +
+                                               (col + cx0)];
+                    if (sh > 0) v >>= sh;
+                    if (v > 255u) v = 255u;
+                    dst[ii * dst_stride + col] = (unsigned char)v;
+                }
+            }
+        }
+    }
+    *py = y_plane; *sy = y_stride;
+    *pu = u_plane; *su = u_stride;
+    *pv = v_plane; *sv = v_stride;
+    *out_w = cw; *out_h = ch;
+    *mono = is_mono;
+    if (is_mono) {
+        *ssx = 0;
+        *ssy = 0;
+    } else {
+        *ssx = hx;
+        *ssy = vy;
+    }
+    return 0;
+}
+
+static int stb_heic_transform_plane(unsigned char **pp, int *stride,
+                                     int pw, int ph, int kind, int arg)
+{
+    unsigned char *old = *pp;
+    unsigned char *neu;
+    int nw = pw, nh = ph;
+    int nstride, x, y;
+    if (!old)
+        return 0;
+    if (kind == 1) { /* irot: arg * 90 degrees counter-clockwise */
+        arg &= 3;
+        if (arg == 0)
+            return 0;
+        if (arg == 1 || arg == 3) {
+            nw = ph;
+            nh = pw;
+        }
+    } else { /* imir */
+        arg &= 1;
+    }
+    nstride = (nw + 31) & ~31;
+    neu = (unsigned char *)stb_avif_calloc((size_t)nstride * (size_t)nh, 1);
+    if (!neu)
+        return -1;
+    for (y = 0; y < nh; y++) {
+        for (x = 0; x < nw; x++) {
+            int ox, oy;
+            if (kind == 1) {
+                if (arg == 1) {
+                    ox = pw - 1 - y;
+                    oy = x;
+                } else if (arg == 2) {
+                    ox = pw - 1 - x;
+                    oy = ph - 1 - y;
+                } else {
+                    ox = y;
+                    oy = ph - 1 - x;
+                }
+            } else {
+                if (arg == 1) {
+                    ox = pw - 1 - x;
+                    oy = y;
+                } else {
+                    ox = x;
+                    oy = ph - 1 - y;
+                }
+            }
+            if (ox < 0) ox = 0;
+            if (ox >= pw) ox = pw - 1;
+            if (oy < 0) oy = 0;
+            if (oy >= ph) oy = ph - 1;
+            neu[y * nstride + x] = old[oy * *stride + ox];
+        }
+    }
+    stb_avif_free_internal(old);
+    *pp = neu;
+    *stride = nstride;
+    return 0;
+}
+
+static int stb_heic_apply_transforms(unsigned char **py, int *sy,
+                                     unsigned char **pu, int *su,
+                                     unsigned char **pv, int *sv,
+                                     int *w, int *h, int *mono,
+                                     int *ssx, int *ssy,
+                                     const int *kind, const int *arg, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        int pw0, ph0, pw1, ph1, pw2, ph2;
+        int ccount = (*mono || !*pu || !*pv) ? 1 : 3;
+        if (*mono) {
+            *ssx = 0;
+            *ssy = 0;
+        }
+        pw0 = *w; ph0 = *h;
+        pw1 = (*w + (1 << *ssx) - 1) >> *ssx;
+        ph1 = (*h + (1 << *ssy) - 1) >> *ssy;
+        pw2 = pw1; ph2 = ph1;
+        if (stb_heic_transform_plane(py, sy, pw0, ph0, kind[i], arg[i]) < 0)
+            return -1;
+        if (ccount == 3) {
+            if (stb_heic_transform_plane(pu, su, pw1, ph1, kind[i], arg[i]) < 0)
+                return -1;
+            if (stb_heic_transform_plane(pv, sv, pw2, ph2, kind[i], arg[i]) < 0)
+                return -1;
+        }
+        if (kind[i] == 1 && ((arg[i] & 3) == 1 || (arg[i] & 3) == 3)) {
+            int t = *w; *w = *h; *h = t;
+            if (ccount == 3) {
+                t = *ssx; *ssx = *ssy; *ssy = t;
+            }
+        }
+    }
+    return 0;
+}
+
+static int stb_heic_decode_single(struct stb_heic_file *f,
+                                  struct stb_heic_item *item,
+                                  unsigned char **py, int *sy,
+                                  unsigned char **pu, int *su,
+                                  unsigned char **pv, int *sv,
+                                  int *out_w, int *out_h,
+                                  int *mono, int *ssx, int *ssy,
+                                  struct stb_hevc_sps *sps_out)
+{
+    struct stb_heic_prop *hvcc = 0;
+    struct stb_heic_prop *clap = 0;
+    stbv_u8 *data = 0;
+    size_t size = 0;
+    struct stb_hevc_dec *dec = 0;
+    int ret = -1;
+    *py = 0; *pu = 0; *pv = 0;
+    if (!item)
+        return -1;
+    if (!stb_heic_item_has_prop(f, item->id,
+                                STB_AVIF_FOURCC('h', 'v', 'c', 'C'), &hvcc)) {
+        hvcc = stb_heic_first_prop(f, STB_AVIF_FOURCC('h', 'v', 'c', 'C'));
+        if (!hvcc)
+            goto done;
+    }
+    if (!stb_heic_item_has_prop(f, item->id,
+                                STB_AVIF_FOURCC('c', 'l', 'a', 'p'), &clap))
+        clap = 0;
+    if (stb_heic_build_item(f, item, &data, &size) < 0)
+        goto done;
+    dec = (struct stb_hevc_dec *)stb_avif_malloc(sizeof(*dec));
+    if (!dec)
+        goto done;
+    memset(dec, 0, sizeof(*dec));
+    if (stb_hevc_decode_hevc(hvcc->data, hvcc->size, data, size, dec) < 0)
+        goto done;
+    if (stb_heic_copy_planes(dec, clap, py, sy, pu, su, pv, sv,
+                             out_w, out_h, mono, ssx, ssy) < 0)
+        goto done;
+    if (sps_out)
+        *sps_out = *dec->sps;
+    ret = 0;
+done:
+    if (dec) {
+        stb_hevc_dec_free(dec);
+        stb_avif_free_internal(dec);
+    }
+    if (data)
+        stb_avif_free_internal(data);
+    if (ret < 0) {
+        if (*py) stb_avif_free_internal(*py);
+        if (*pu) stb_avif_free_internal(*pu);
+        if (*pv) stb_avif_free_internal(*pv);
+        *py = 0; *pu = 0; *pv = 0;
+    }
+    return ret;
+}
+
+static int stb_heic_decode_grid(struct stb_heic_file *f,
+                                struct stb_heic_item *gitem,
+                                unsigned char **py, int *sy,
+                                unsigned char **pu, int *su,
+                                unsigned char **pv, int *sv,
+                                int *out_w, int *out_h,
+                                int *mono, int *ssx, int *ssy,
+                                struct stb_hevc_sps *sps_out)
+{
+    stbv_u8 *gdata = 0;
+    size_t gsize = 0;
+    int rows, cols, w, h, flags;
+    int tile_ids[STB_HEIC_MAX_DIMG];
+    int tile_count = 0;
+    int i, row, col, rr;
+    int have_first = 0;
+    struct stb_hevc_sps first_sps;
+    unsigned char *by = 0, *bu = 0, *bv = 0;
+    int bsy = 0, bsu = 0, bsv = 0;
+    int bmono = 0, bssx = 0, bssy = 0;
+    int tile_w = 0, tile_h = 0;
+    int hx, vy, bw, bh;
+    int ret = -1;
+
+    *py = 0; *pu = 0; *pv = 0;
+    memset(&first_sps, 0, sizeof(first_sps));
+    if (!gitem)
+        return -1;
+    if (stb_heic_build_item(f, gitem, &gdata, &gsize) < 0)
+        return -1;
+    if (gsize < 8)
+        goto done;
+    flags = gdata[1];
+    rows = gdata[2] + 1;
+    cols = gdata[3] + 1;
+    if (flags & 1) {
+        if (gsize < 12) goto done;
+        w = (int)stb_heic_be32(gdata + 4);
+        h = (int)stb_heic_be32(gdata + 8);
+    } else {
+        w = (int)stb_heic_read_uint(gdata + 4, 2);
+        h = (int)stb_heic_read_uint(gdata + 6, 2);
+    }
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 ||
+        rows < 1 || cols < 1)
+        goto done;
+    if (rows * cols > STB_HEIC_MAX_DIMG)
+        goto done;
+    for (i = 0; i < f->dimg_count; i++) {
+        if (f->dimg_from[i] == gitem->id) {
+            if (tile_count < STB_HEIC_MAX_DIMG)
+                tile_ids[tile_count++] = f->dimg_to[i];
+        }
+    }
+    if (tile_count < rows * cols)
+        goto done;
+
+    for (i = 0; i < rows * cols; i++) {
+        struct stb_heic_item *titem = stb_heic_get_item(f, tile_ids[i], 0);
+        unsigned char *ty = 0, *tu = 0, *tv = 0;
+        int tsy = 0, tsu = 0, tsv = 0;
+        int tw = 0, th = 0, tmono = 0, tssx = 0, tssy = 0;
+        struct stb_hevc_sps tsps;
+        memset(&tsps, 0, sizeof(tsps));
+        if (stb_heic_decode_single(f, titem, &ty, &tsy, &tu, &tsu,
+                                   &tv, &tsv, &tw, &th, &tmono,
+                                   &tssx, &tssy, &tsps) < 0)
+            goto done;
+        if (!have_first) {
+            have_first = 1;
+            first_sps = tsps;
+            tile_w = tw;
+            tile_h = th;
+            bmono = tmono;
+            bssx = tssx;
+            bssy = tssy;
+            hx = bmono ? 0 : bssx;
+            vy = bmono ? 0 : bssy;
+            bw = w;
+            bh = h;
+            bsy = (bw + 31) & ~31;
+            by = (unsigned char *)stb_avif_calloc((size_t)bsy * (size_t)bh, 1);
+            if (!by) {
+                stb_avif_free_internal(ty);
+                if (tu) stb_avif_free_internal(tu);
+                if (tv) stb_avif_free_internal(tv);
+                goto done;
+            }
+            if (!bmono) {
+                int cw = (bw + (1 << hx) - 1) >> hx;
+                int ch = (bh + (1 << vy) - 1) >> vy;
+                bsu = (cw + 31) & ~31;
+                bsv = bsu;
+                bu = (unsigned char *)stb_avif_calloc((size_t)bsu * (size_t)ch, 1);
+                bv = (unsigned char *)stb_avif_calloc((size_t)bsv * (size_t)ch, 1);
+                if (!bu || !bv) {
+                    stb_avif_free_internal(ty);
+                    if (tu) stb_avif_free_internal(tu);
+                    if (tv) stb_avif_free_internal(tv);
+                    goto done;
+                }
+            }
+        }
+        row = i / cols;
+        col = i % cols;
+        {
+            int xoff = col * tile_w;
+            int yoff = row * tile_h;
+            if (xoff < w && yoff < h) {
+                int copy_w = tile_w;
+                int copy_h = tile_h;
+                if (xoff + copy_w > w) copy_w = w - xoff;
+                if (yoff + copy_h > h) copy_h = h - yoff;
+                for (rr = 0; rr < copy_h; rr++) {
+                    memcpy(by + (size_t)(yoff + rr) * bsy + xoff,
+                           ty + (size_t)rr * tsy, (size_t)copy_w);
+                }
+                if (!bmono && !tmono && bu && bv) {
+                    int cx = xoff >> hx;
+                    int cy = yoff >> vy;
+                    int tile_cw = (tw + (1 << hx) - 1) >> hx;
+                    int tile_ch = (th + (1 << vy) - 1) >> vy;
+                    int big_cw = (bw + (1 << hx) - 1) >> hx;
+                    int big_ch = (bh + (1 << vy) - 1) >> vy;
+                    if (cx < big_cw && cy < big_ch) {
+                        int ccw = tile_cw;
+                        int cch = tile_ch;
+                        if (cx + ccw > big_cw) ccw = big_cw - cx;
+                        if (cy + cch > big_ch) cch = big_ch - cy;
+                        for (rr = 0; rr < cch; rr++) {
+                            memcpy(bu + (size_t)(cy + rr) * bsu + cx,
+                                   tu + (size_t)rr * tsu, (size_t)ccw);
+                            memcpy(bv + (size_t)(cy + rr) * bsv + cx,
+                                   tv + (size_t)rr * tsv, (size_t)ccw);
+                        }
+                    }
+                }
+            }
+        }
+        stb_avif_free_internal(ty);
+        if (tu) stb_avif_free_internal(tu);
+        if (tv) stb_avif_free_internal(tv);
+    }
+    if (!have_first)
+        goto done;
+    *py = by; *sy = bsy;
+    *pu = bu; *su = bsu;
+    *pv = bv; *sv = bsv;
+    *out_w = w; *out_h = h;
+    *mono = bmono;
+    *ssx = bmono ? 0 : bssx;
+    *ssy = bmono ? 0 : bssy;
+    if (sps_out)
+        *sps_out = first_sps;
+    by = bu = bv = 0;
+    ret = 0;
+done:
+    if (gdata) stb_avif_free_internal(gdata);
+    if (by) stb_avif_free_internal(by);
+    if (bu) stb_avif_free_internal(bu);
+    if (bv) stb_avif_free_internal(bv);
+    return ret;
+}
+
+static int stb_heic_decode_item_picture(struct stb_heic_file *f,
+                                        struct stb_heic_item *item,
+                                        unsigned char **py, int *sy,
+                                        unsigned char **pu, int *su,
+                                        unsigned char **pv, int *sv,
+                                        int *out_w, int *out_h,
+                                        int *mono, int *ssx, int *ssy,
+                                        struct stb_hevc_sps *sps_out)
+{
+    if (!item)
+        return -1;
+    if (item->has_type && memcmp(item->type, "grid", 4) == 0)
+        return stb_heic_decode_grid(f, item, py, sy, pu, su, pv, sv,
+                                    out_w, out_h, mono, ssx, ssy, sps_out);
+    return stb_heic_decode_single(f, item, py, sy, pu, su, pv, sv,
+                                  out_w, out_h, mono, ssx, ssy, sps_out);
+}
+
+static int stb_avif_try_heic(const unsigned char *data, int len,
+                             int *x, int *y, int *channels, int req_channels,
+                             unsigned char **out_result)
+{
+    struct stb_heic_file f;
+    struct stb_heic_item *pitem = 0;
+    struct stb_heic_item *aitem = 0;
+    struct stb_heic_prop *colr = 0;
+    struct stb_heic_prop *ispe = 0;
+    unsigned char *py = 0, *pu = 0, *pv = 0;
+    unsigned char *apy = 0, *apu = 0, *apv = 0;
+    unsigned char *ap = 0;
+    int sy = 0, su = 0, sv = 0;
+    int asy = 0, asu = 0, asv = 0;
+    int w = 0, h = 0, mono = 0, ssx = 0, ssy = 0;
+    int alpha_w = 0, alpha_h = 0, alpha_mono = 0, alpha_ssx = 0, alpha_ssy = 0;
+    struct stb_hevc_sps primary_sps;
+    struct stb_hevc_sps alpha_sps;
+    int color_range = 0;
+    int matrix_coeffs = 1;
+    int out_ch;
+    unsigned char *result = 0;
+    int is_heic = 0;
+    int trans_kind[8], trans_arg[8], trans_count = 0;
+    int i;
+
+    *out_result = 0;
+    if (!data || len < 16)
+        return 0;
+    memset(&primary_sps, 0, sizeof(primary_sps));
+    memset(&alpha_sps, 0, sizeof(alpha_sps));
+
+    /* Check ftyp brands.  AVIF files must continue to the AV1 parser. */
+    if (data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p') {
+        stbv_u32 ftyp_size = stb_heic_be32(data);
+        size_t end = ftyp_size < (stbv_u32)len ? (size_t)ftyp_size : (size_t)len;
+        size_t p;
+        int has_avif = 0;
+        if (end < 8)
+            return 0;
+        if (end >= 12) {
+            stbv_u32 major = stb_heic_be32(data + 8);
+            if (major == STB_AVIF_FOURCC('a', 'v', 'i', 'f') ||
+                major == STB_AVIF_FOURCC('a', 'v', 'i', 's'))
+                has_avif = 1;
+            if (major == STB_AVIF_FOURCC('h', 'e', 'i', 'c') ||
+                major == STB_AVIF_FOURCC('h', 'e', 'i', 'x') ||
+                major == STB_AVIF_FOURCC('h', 'e', 'v', 'c') ||
+                major == STB_AVIF_FOURCC('h', 'e', 'v', 'x') ||
+                major == STB_AVIF_FOURCC('h', 'e', 'i', 'm') ||
+                major == STB_AVIF_FOURCC('h', 'e', 'i', 's'))
+                is_heic = 1;
+            for (p = 16; p + 4 <= end; p += 4) {
+                stbv_u32 br = stb_heic_be32(data + p);
+                if (br == STB_AVIF_FOURCC('a', 'v', 'i', 'f') ||
+                    br == STB_AVIF_FOURCC('a', 'v', 'i', 's'))
+                    has_avif = 1;
+                if (br == STB_AVIF_FOURCC('h', 'e', 'i', 'c') ||
+                    br == STB_AVIF_FOURCC('h', 'e', 'i', 'x') ||
+                    br == STB_AVIF_FOURCC('h', 'e', 'v', 'c') ||
+                    br == STB_AVIF_FOURCC('h', 'e', 'v', 'x') ||
+                    br == STB_AVIF_FOURCC('h', 'e', 'i', 'm') ||
+                    br == STB_AVIF_FOURCC('h', 'e', 'i', 's'))
+                    is_heic = 1;
+            }
+        }
+        if (has_avif)
+            return 0;
+    }
+    if (!is_heic) {
+        if (!(len > 8 && stb_heic_be32(data + 8) ==
+              STB_AVIF_FOURCC('m', 'i', 'f', '1')))
+            return 0;
+    }
+
+    memset(&f, 0, sizeof(f));
+    f.file = data;
+    f.size = (size_t)len;
+    if (!is_heic) {
+        int probe_hvc = 0;
+        size_t probe = 0;
+        stbv_u32 typ;
+        while (probe + 8 <= f.size) {
+            size_t pay, psz;
+            int r = stb_heic_next_box(f.file, f.size, &probe, &typ, &pay, &psz);
+            if (r <= 0) break;
+            if (typ == STB_AVIF_FOURCC('m', 'e', 't', 'a')) {
+                size_t q = pay + 4;
+                size_t e = pay + psz;
+                while (q + 8 <= e) {
+                    size_t pp, pps, pos = q;
+                    stbv_u32 t2;
+                    int r2 = stb_heic_next_box(f.file, e, &pos, &t2, &pp, &pps);
+                    if (r2 <= 0) break;
+                    q = pos;
+                    if (t2 == STB_AVIF_FOURCC('i', 'i', 'n', 'f')) {
+                        size_t u = pp + 4;
+                        if (pps >= 4) u += (f.file[pp] == 0) ? 2 : 4;
+                        while (u + 8 <= pp + pps) {
+                            size_t ip, ips, pos2 = u;
+                            stbv_u32 it;
+                            int r3 = stb_heic_next_box(f.file, pp + pps,
+                                                       &pos2, &it, &ip, &ips);
+                            if (r3 <= 0) break;
+                            u = pos2;
+                            if (it == STB_AVIF_FOURCC('i', 'n', 'f', 'e') &&
+                                ips >= 12) {
+                                int ver = f.file[ip];
+                                size_t toff = (ver >= 3) ? 4 : 2;
+                                if (ip + 8 + toff + 4 <= pp + pps) {
+                                    stbv_u32 itype = stb_heic_be32(
+                                        f.file + ip + 4 + toff + 2);
+                                    if (itype == STB_AVIF_FOURCC('h', 'v', 'c', '1') ||
+                                        itype == STB_AVIF_FOURCC('g', 'r', 'i', 'd'))
+                                        probe_hvc = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if (!probe_hvc)
+            return 0;
+    }
+
+    if (stb_heic_parse_meta(&f) < 0)
+        goto fail;
+
+    pitem = stb_heic_get_item(&f, f.primary_id, 0);
+    if (!pitem || !pitem->has_type)
+        goto fail;
+    if (memcmp(pitem->type, "hvc1", 4) != 0 &&
+        memcmp(pitem->type, "hev1", 4) != 0 &&
+        memcmp(pitem->type, "grid", 4) != 0)
+        goto fail;
+
+    if (!stb_heic_item_has_prop(&f, pitem->id,
+                                STB_AVIF_FOURCC('c', 'o', 'l', 'r'), &colr)) {
+        int k;
+        colr = 0;
+        for (k = 0; k < f.prop_count && k < STB_HEIC_MAX_PROPS; k++)
+            if (f.props[k].type == STB_AVIF_FOURCC('c', 'o', 'l', 'r') &&
+                f.props[k].has_colr) {
+                colr = &f.props[k];
+                break;
+            }
+    } else if (!colr->has_colr) {
+        colr = 0;
+    }
+    if (stb_heic_item_has_prop(&f, pitem->id,
+                               STB_AVIF_FOURCC('i', 's', 'p', 'e'), &ispe))
+        ;
+    else
+        ispe = 0;
+    for (i = 0; i < f.assoc_count; i++) {
+        int j;
+        if (f.assoc[i].item_id != pitem->id)
+            continue;
+        for (j = 0; j < f.assoc[i].count && trans_count < 8; j++) {
+            int idx = f.assoc[i].idx[j] - 1;
+            if (idx >= 0 && idx < f.prop_count && idx < STB_HEIC_MAX_PROPS) {
+                struct stb_heic_prop *pr = &f.props[idx];
+                if (pr->type == STB_AVIF_FOURCC('i', 'r', 'o', 't')) {
+                    trans_kind[trans_count] = 1;
+                    trans_arg[trans_count] = pr->irot_angle;
+                    trans_count++;
+                } else if (pr->type == STB_AVIF_FOURCC('i', 'm', 'i', 'r')) {
+                    trans_kind[trans_count] = 2;
+                    trans_arg[trans_count] = pr->imir_axis;
+                    trans_count++;
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < f.aux_count; i++) {
+        if (f.aux_to[i] == pitem->id) {
+            struct stb_heic_item *a = stb_heic_get_item(&f, f.aux_from[i], 0);
+            if (a && a->has_type &&
+                (memcmp(a->type, "hvc1", 4) == 0 ||
+                 memcmp(a->type, "hev1", 4) == 0 ||
+                 memcmp(a->type, "grid", 4) == 0)) {
+                aitem = a;
+                break;
+            }
+        }
+    }
+    if (stb_heic_decode_item_picture(&f, pitem, &py, &sy, &pu, &su,
+                                     &pv, &sv, &w, &h, &mono, &ssx, &ssy,
+                                     &primary_sps) < 0)
+        goto fail;
+
+    if (aitem) {
+        if (stb_heic_decode_item_picture(&f, aitem, &apy, &asy, &apu, &asu,
+                                         &apv, &asv, &alpha_w, &alpha_h,
+                                         &alpha_mono, &alpha_ssx, &alpha_ssy,
+                                         &alpha_sps) != 0) {
+            /* alpha decode failure is non-fatal */
+        }
+    }
+    if (trans_count > 0) {
+        if (stb_heic_apply_transforms(&py, &sy, &pu, &su, &pv, &sv,
+                                      &w, &h, &mono, &ssx, &ssy,
+                                      trans_kind, trans_arg, trans_count) < 0)
+            goto fail;
+        if (apy) {
+            if (stb_heic_apply_transforms(&apy, &asy, &apu, &asu, &apv, &asv,
+                                          &alpha_w, &alpha_h, &alpha_mono,
+                                          &alpha_ssx, &alpha_ssy,
+                                          trans_kind, trans_arg, trans_count) < 0)
+                goto fail;
+        }
+    }
+
+    if (colr && colr->has_colr) {
+        matrix_coeffs = colr->colr_matrix;
+        color_range = colr->colr_full_range;
+    } else {
+        if (primary_sps.colour_description_present_flag &&
+            primary_sps.video_signal_type_present_flag)
+            matrix_coeffs = primary_sps.matrix_coeffs;
+        else
+            matrix_coeffs = 1;
+        if (primary_sps.video_signal_type_present_flag)
+            color_range = primary_sps.video_full_range_flag;
+        else
+            color_range = 0;
+    }
+
+    if (apy) {
+        ap = (unsigned char *)stb_avif_calloc((size_t)w * (size_t)h, 1);
+        if (ap) {
+            int rr, cc;
+            for (rr = 0; rr < h; rr++) {
+                for (cc = 0; cc < w; cc++) {
+                    int ar = rr;
+                    int ac = cc;
+                    if (alpha_h != h && alpha_h > 0)
+                        ar = (rr * alpha_h) / h;
+                    if (alpha_w != w && alpha_w > 0)
+                        ac = (cc * alpha_w) / w;
+                    if (ar >= alpha_h) ar = alpha_h - 1;
+                    if (ac >= alpha_w) ac = alpha_w - 1;
+                    ap[rr * w + cc] = apy[ar * asy + ac];
+                }
+            }
+        }
+    }
+
+    out_ch = req_channels;
+    if (out_ch == 0)
+        out_ch = mono ? 1 : 4;
+    if (out_ch != 1 && out_ch != 3 && out_ch != 4)
+        out_ch = mono ? 1 : 4;
+    result = stb_heic_convert_rgb(py, sy, pu, su, pv, sv,
+                                  w, h, ssx, ssy, mono, out_ch,
+                                  color_range, matrix_coeffs, ap,
+                                  ap ? w : 0);
+    if (!result)
+        goto fail;
+
+    stb_avif_g_last_yuv_y = py;
+    stb_avif_g_last_yuv_u = pu;
+    stb_avif_g_last_yuv_v = pv;
+    stb_avif_g_last_yuv_stride_y = sy;
+    stb_avif_g_last_yuv_stride_u = su;
+    stb_avif_g_last_yuv_stride_v = sv;
+    stb_avif_g_last_mono = mono ? 1 : 0;
+    stb_avif_g_last_ss_hor = ssx;
+    stb_avif_g_last_ss_ver = ssy;
+    stb_avif_g_last_alpha = ap;
+    stb_avif_g_last_alpha_stride = ap ? w : 0;
+    py = 0; pu = 0; pv = 0; ap = 0;
+
+    *x = w;
+    *y = h;
+    *channels = out_ch;
+    *out_result = result;
+    stb_avif_error_msg = "no error";
+
+    if (apy) stb_avif_free_internal(apy);
+    if (apu) stb_avif_free_internal(apu);
+    if (apv) stb_avif_free_internal(apv);
+    (void)alpha_mono; (void)alpha_ssx; (void)alpha_ssy;
+    (void)ispe;
+    return 1;
+
+fail:
+    if (py) stb_avif_free_internal(py);
+    if (pu) stb_avif_free_internal(pu);
+    if (pv) stb_avif_free_internal(pv);
+    if (ap) stb_avif_free_internal(ap);
+    if (apy) stb_avif_free_internal(apy);
+    if (apu) stb_avif_free_internal(apu);
+    if (apv) stb_avif_free_internal(apv);
+    if (result) stb_avif_free_internal(result);
+    stb_avif_error_msg = "HEIC decode failed";
+    *out_result = 0;
+    return 1;
+}
+
+#endif /* STB_HEVC_HEIC_H */
+#endif
+
+#ifndef STB_AVIF_NO_AVIF
 /* Box header: size (4 or 8 bytes) + type (4 bytes) */
 #define STB_AVIF_BOX_HEADER_SIZE 8
 #define STB_AVIF_BOX_EXTENDED_SIZE 16
-
-/* Known box types as 32-bit integers (big-endian ASCII) */
-#define STB_AVIF_FOURCC(a,b,c,d) ((stbv_u32)((a)<<24|(b)<<16|(c)<<8|(d)))
 #define STB_AVIF_BOX_FTYP   STB_AVIF_FOURCC('f','t','y','p')
 #define STB_AVIF_BOX_META   STB_AVIF_FOURCC('m','e','t','a')
 #define STB_AVIF_BOX_HDLR   STB_AVIF_FOURCC('h','d','l','r')
@@ -17129,6 +24091,7 @@ oom16:
 }
 
 #endif /* !STB_AVIF_USE_DAV1D */
+#endif /* !STB_AVIF_NO_AVIF */
 
 /* -------------------------------------------------------------------------- */
 /* MAIN API IMPLEMENTATION                                                    */
@@ -17183,16 +24146,17 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
                                           int *x, int *y, int *channels,
                                           int req_channels)
 {
+#ifndef STB_AVIF_NO_AVIF
     struct stb_av1_getbits gb;
-    
     struct stb_avif_avif_info info;
     struct stb_av1_sequence_header sh;
     struct stb_av1_frame_header fh;
     struct stb_av1_tile_context tc;
     struct stb_av1_getbits obu_gb;
     struct stb_av1_bool_reader br;
-    unsigned char *result = NULL;
     int output_channels;
+#endif
+    unsigned char *result = NULL;
 
     /* Free YUV planes from previous load. */
     if (stb_avif_g_last_yuv_y) { stb_avif_free_internal(stb_avif_g_last_yuv_y); stb_avif_g_last_yuv_y = NULL; }
@@ -17208,6 +24172,7 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
     }
     stb_avif_g_last_alpha_stride = 0;
 
+#ifndef STB_AVIF_NO_AVIF
     /* Initialize info struct */
     memset(&info, 0, sizeof(info));
     info.bit_depth = 8;
@@ -17219,12 +24184,30 @@ unsigned char *stb_avif_load_from_memory(const unsigned char *data, int len,
     memset(&sh, 0, sizeof(sh));
     memset(&fh, 0, sizeof(fh));
     memset(&tc, 0, sizeof(tc));
+#endif
 
     result = NULL;
 
     /* Validate input */
-    STB_AVIF_CHECK(data != NULL && len >= 16, "Invalid input data");
+    if (data == NULL || len < 16) {
+        stb_avif_error_msg = "Invalid input data";
+        return NULL;
+    }
 
+#ifndef STB_AVIF_NO_HEIC
+    {
+        unsigned char *heic_result = NULL;
+        if (stb_avif_try_heic(data, len, x, y, channels, req_channels,
+                              &heic_result)) {
+            return heic_result;
+        }
+    }
+#endif
+
+#ifdef STB_AVIF_NO_AVIF
+    stb_avif_error_msg = "Unsupported image format (AVIF support disabled)";
+    return NULL;
+#else
     /* Detect IVF container (starts with "DKIF") */
     if (data[0] == 'D' && data[1] == 'K' && data[2] == 'I' && data[3] == 'F') {
         unsigned hdr_len;
@@ -18004,6 +24987,7 @@ error_exit:
     if (info.plane_v) stb_avif_free_internal(info.plane_v);
     if (result) stb_avif_free_internal(result);
     return NULL;
+#endif /* STB_AVIF_NO_AVIF */
 }
 
 #endif /* STB_AVIF_IMPLEMENTATION */

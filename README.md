@@ -1,7 +1,7 @@
 # stb_avif
 
-A small, single-header **C89 AVIF decoder** with a built-in scalar AV1
-decoder.
+A small, single-header **C89 AVIF / HEIC decoder** with built-in scalar
+AV1 and HEVC still-image decoders.
 
 This project is inspired by the design philosophy of the
 [stb](https://github.com/nothings/stb) libraries: keep the decoder
@@ -39,6 +39,36 @@ needed by the test corpus, including:
 
 The decoder ultimately returns ordinary RGB/RGBA pixels through the
 public API.
+
+### HEIC / HEIF (HEVC)
+
+HEIC/HEIF container parsing and a built-in scalar HEVC intra (IDR)
+decoder are included. HEIC support covers:
+
+-   `ftyp` brands `heic`, `heix`, `hevc`, `hevx`, `heim`, `heis`
+    (and generic `mif1` containing `hvc1`/`grid` items)
+-   `hvcC` parameter sets and length-prefixed HEVC NAL units
+-   `iinf`/`infe` `hvc1` items, `iloc` (v0/v1/v2, extents, `idat`),
+    `pitm`, `iref` (`auxl`, `dimg`), `iprp`/`ipco`/`ipma`
+-   `ispe`, `clap`, `irot`, `imir`, `colr` (`nclx`), `pixi`
+-   HEVC 8/10/12-bit, 4:2:0, 4:2:2, 4:4:4, monochrome
+-   HEVC WPP and slices; HEVC tiles; PCM, transform-skip,
+    transform-bypass, deblocking, SAO
+-   Auxiliary alpha items (including alpha grids)
+-   HEIF derived `grid` images composed from multiple HEVC tile items
+
+AVIF and HEIC support are both compiled in by default. Each decoder can be
+excluded independently:
+
+``` c
+#define STB_AVIF_NO_HEIC   /* compile out HEIC / HEVC support */
+```
+
+``` c
+#define STB_AVIF_NO_AVIF   /* compile out AVIF / AV1 support */
+```
+
+Defining both `STB_AVIF_NO_AVIF` and `STB_AVIF_NO_HEIC` is an error.
 
 ### AV1
 
@@ -338,6 +368,39 @@ stb_av1_deblock.h
 
 stb_av1_lr.h
     Loop restoration
+
+stb_hevc_bits.h
+    HEVC bit reader helpers
+
+stb_hevc_ps.h
+    HEVC SPS/PPS parsing and tile mapping
+
+stb_hevc_cabac.h
+    HEVC CABAC decoder
+
+stb_hevc_dsp.h
+    HEVC dequantization and inverse transforms
+
+stb_hevc_pred.h
+    HEVC intra prediction
+
+stb_hevc_residual.h
+    HEVC residual syntax and coefficient decoding
+
+stb_hevc_filter.h
+    HEVC deblocking and SAO
+
+stb_hevc_decode.h
+    HEVC slice/CTU/CU/TU decoding
+
+stb_hevc_tables.h
+    HEVC constant tables
+
+stb_hevc_internal.h
+    HEVC shared decoder state
+
+stb_hevc_heic.h
+    HEIF/HEIC container parser and HEVC integration
 
 test_avif2pnm.c
     Development/test program
